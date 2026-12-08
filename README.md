@@ -428,4 +428,4 @@ Pour aller plus loin : [correspondance HL7 v2 vers FHIR](docs/mapping_hl7v2_fhir
 
 ---
 
-**Auteur** : Martial GADJEU | Data & AI Engineer · [LinkedIn](https://www.linkedin.com/in/martial-gadjeu-4a95804b/) · [GitHub](https://github.com/GuyMartial24)
+**Auteur** : Martial GADJEU | Data & AI Engineer · [LinkedIn](https://www.linkedin.com/in/martial-gadjeu-4a95804b/) · [GitHub](https://github.com/GuyMartial24) · [guykameni@gmail.com](mailto:guykameni@gmail.com)
