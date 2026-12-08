@@ -2,3 +2,5 @@
 hl7==0.6.0
 psycopg[binary]==3.3.10
 psycopg-pool==3.3.4
+httpx==0.29.0
+tzdata==2026.6

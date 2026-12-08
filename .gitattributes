@@ -1,0 +1,4 @@
+# Fins de ligne LF dans le dépôt (scripts exécutés dans des conteneurs Linux)
+* text=auto eol=lf
+*.png binary
+*.gif binary

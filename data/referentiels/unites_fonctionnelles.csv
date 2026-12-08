@@ -1,10 +1,10 @@
 code_uf,libelle_uf,code_pole,libelle_pole,lits
-1010,Urgences adultes (UHCD),P1,Pôle Urgences - Réanimation,8
-1020,Réanimation polyvalente,P1,Pôle Urgences - Réanimation,8
-2010,Cardiologie,P2,Pôle Médecine,12
-2020,Pneumologie,P2,Pôle Médecine,10
-2030,Neurologie,P2,Pôle Médecine,8
-2040,Médecine polyvalente,P2,Pôle Médecine,14
-2050,Addictologie,P2,Pôle Médecine,6
-3010,Chirurgie viscérale et orthopédique,P3,Pôle Chirurgie,14
-4010,Maternité,P4,Pôle Femme - Enfant,10
+1010,Urgences adultes (UHCD),P1,Pôle Urgences - Réanimation,2
+1020,Réanimation polyvalente,P1,Pôle Urgences - Réanimation,2
+2010,Cardiologie,P2,Pôle Médecine,1
+2020,Pneumologie,P2,Pôle Médecine,7
+2030,Neurologie,P2,Pôle Médecine,1
+2040,Médecine polyvalente,P2,Pôle Médecine,2
+2050,Addictologie,P2,Pôle Médecine,5
+3010,Chirurgie viscérale et orthopédique,P3,Pôle Chirurgie,2
+4010,Gynécologie-obstétrique,P4,Pôle Femme - Enfant,1

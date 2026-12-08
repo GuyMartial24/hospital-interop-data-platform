@@ -2,7 +2,7 @@
 
 Plateforme d'interopérabilité hospitalière de bout en bout : messages HL7 v2 (MLLP/ACK) → FHIR R4 → pseudonymisation RGPD → entrepôt OMOP CDM (dbt) → orchestration Airflow → tableaux de bord. 100 % données synthétiques (Synthea), lancement en une commande avec Docker Compose.
 
-> Projet en construction. Étape 1 (réception HL7 v2 et acquittements) terminée.
+> Projet en construction. Étapes 1 (réception HL7 v2) et 2 (conversion FHIR R4) terminées.
 
 ## Architecture cible
 
@@ -22,7 +22,7 @@ flowchart LR
 | Étape | Contenu | État |
 |---|---|---|
 | 1 | Réception HL7 v2 sur MLLP, acquittements, traçabilité en bronze | fait |
-| 2 | Conversion HL7 v2 → FHIR R4 (Patient, Encounter) vers HAPI FHIR | à venir |
+| 2 | Conversion HL7 v2 → FHIR R4 (Patient, Encounter, Location) vers HAPI FHIR | fait |
 | 3 | Pseudonymisation HMAC-SHA256, clé hors du code | à venir |
 | 4 | Entrepôt dbt en médaillon : OMOP CDM (silver) et étoile (gold), tests | à venir |
 | 5 | Orchestration Airflow | à venir |
@@ -45,13 +45,34 @@ Choix de conception :
 - **Traçabilité.** Tout message reçu est conservé tel quel dans `bronze.hl7_messages` : rejets compris, avec son empreinte SHA-256 et son ACK. Un trigger interdit toute modification du contenu, ce qui permet de rejouer la chaîne.
 - **Journaux sans données patient.** Les logs ne contiennent que le type de message, l'identifiant de contrôle et l'ACK.
 
+## Étape 2 : conversion HL7 v2 vers FHIR R4
+
+Le **routeur** lit en continu les messages acceptés de la couche bronze, dans leur ordre d'arrivée. Il convertit chaque message en Bundle FHIR transactionnel, puis l'envoie au serveur **HAPI FHIR** :
+
+| Message | Ressources FHIR |
+|---|---|
+| ADT^A01 (admission) | `Patient`, `Location` (UF), `Encounter` au statut `in-progress` |
+| ADT^A03 (sortie) | même `Encounter`, passé à `finished`, avec date et mode de sortie |
+
+Choix de conception :
+
+- **Mise à jour conditionnelle.** Chaque ressource est écrite par `PUT Patient?identifier=<IPP>`, `PUT Encounter?identifier=<NDA>`, etc. Rejouer un message réécrit la même ressource au lieu d'en créer une autre.
+- **Découplage.** Le récepteur acquitte dès que le message est enregistré, sans attendre FHIR. Si HAPI est arrêté, les messages s'accumulent en bronze. Le routeur les reprend dans l'ordre à son retour, avec des pauses croissantes entre les essais.
+- **Erreurs.** Un échec définitif (code sans correspondance, Bundle refusé en 4xx) place le message en `erreur` avec son motif, sans bloquer la file. Un échec passager (5xx, serveur injoignable) laisse le message en attente.
+- **Pas de valeur inventée.** Un code HL7 sans correspondance FHIR fait échouer la conversion, au lieu d'être remplacé par une valeur par défaut.
+- **Traçabilité.** `Encounter.meta.source` pointe vers le message d'origine (émetteur et MSH-10) conservé en bronze.
+
+Table de correspondance champ par champ : [docs/mapping_hl7v2_fhir.md](docs/mapping_hl7v2_fhir.md).
+
+Le serveur FHIR est consultable sur http://localhost:8090. Par exemple, http://localhost:8090/fhir/Encounter?status=in-progress liste les patients présents.
+
 ## Démarrage
 
 Prérequis : Docker et Python 3.12.
 
 ```bash
 python scripts/initialiser_env.py          # crée .env avec des secrets aléatoires
-docker compose up -d --build --wait        # PostgreSQL et récepteur MLLP
+docker compose up -d --build --wait        # PostgreSQL, récepteur MLLP, HAPI FHIR, routeur
 docker compose run --rm emetteur historique  # rejoue 12 mois de séjours (A01 et A03)
 docker compose run --rm emetteur erreurs     # montre les acquittements AE et AR
 docker compose run --rm emetteur admission --nombre 3   # admissions en direct
@@ -72,7 +93,7 @@ python scripts/verifier_docstrings.py               # une docstring par fonction
 
 ## Données
 
-Les patients et séjours viennent de [Synthea](https://github.com/synthetichealth/synthea), un générateur de dossiers de santé **entièrement synthétiques**. Aucune donnée réelle n'est utilisée. Le script [scripts/preparer_donnees.py](scripts/preparer_donnees.py) ne garde que les passages aux urgences et les hospitalisations des 12 derniers mois. Il les affecte aux unités fonctionnelles d'un hôpital fictif ([data/referentiels/unites_fonctionnelles.csv](data/referentiels/unites_fonctionnelles.csv)).
+Les patients et séjours viennent de [Synthea](https://github.com/synthetichealth/synthea), un générateur de dossiers de santé **entièrement synthétiques**. Aucune donnée réelle n'est utilisée. Le script [scripts/preparer_donnees.py](scripts/preparer_donnees.py) ne garde que les passages aux urgences et les hospitalisations des 12 derniers mois. Il les affecte aux unités fonctionnelles d'un hôpital fictif ([data/referentiels/unites_fonctionnelles.csv](data/referentiels/unites_fonctionnelles.csv)). La population simulée compte 20 000 habitants, soit 4 661 séjours sur un an pour 3 018 patients. Les capacités en lits sont calibrées sur ce volume.
 
 ## Contenu du dépôt
 
@@ -82,5 +103,8 @@ Les patients et séjours viennent de [Synthea](https://github.com/synthetichealt
 | [interop/hl7v2.py](interop/hl7v2.py) | construction et validation des ADT, construction des ACK |
 | [interop/listener.py](interop/listener.py) | récepteur MLLP : validation, écriture en bronze, ACK |
 | [interop/emetteur.py](interop/emetteur.py) | simulateur du logiciel de GAM (historique, direct, erreurs) |
-| [infra/postgres/init/](infra/postgres/init/) | schéma bronze |
+| [interop/fhir.py](interop/fhir.py) | conversion d'un message ADT en Bundle FHIR R4 |
+| [interop/routeur.py](interop/routeur.py) | acheminement de bronze vers le serveur FHIR, reprise sur erreur |
+| [infra/postgres/init/](infra/postgres/init/) | schéma bronze, base du serveur FHIR |
+| [docs/mapping_hl7v2_fhir.md](docs/mapping_hl7v2_fhir.md) | correspondance HL7 v2 vers FHIR |
 | [tests/](tests/) | tests unitaires et tests du récepteur sur un vrai socket |

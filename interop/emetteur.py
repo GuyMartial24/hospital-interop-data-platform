@@ -24,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 
 from interop import mllp
-from interop.hl7v2 import Sejour, construire_adt, lire_ack
+from interop.hl7v2 import Sejour, construire_adt, lire_ack, maintenant_local
 
 DONNEES = Path(os.environ.get("DONNEES", Path(__file__).resolve().parent.parent / "data"))
 DELAI_ACK_S = 10
@@ -130,7 +130,7 @@ def mode_admission(connexion: Connexion, nombre: int, pause: float) -> None:
     for _ in range(nombre):
         patient = random.choice(list(patients.values()))
         code_uf = random.choice(list(ufs))
-        maintenant = datetime.now().replace(microsecond=0)
+        maintenant = maintenant_local()
         ligne = {
             "nda": f"L{maintenant:%y%m%d%H%M%S}{random.randint(0, 99):02d}",
             "uf_code": code_uf,
@@ -148,12 +148,13 @@ def mode_erreurs(connexion: Connexion) -> None:
     """Montre les trois issues d'un acquittement : AA, AE (à corriger), AR (rejet)."""
     ufs, patients = charger_referentiel(), charger_patients()
     patient = next(iter(patients.values()))
+    maintenant = maintenant_local()
     ligne = {
-        "nda": f"T{datetime.now():%y%m%d%H%M%S}",
+        "nda": f"T{maintenant:%y%m%d%H%M%S}",
         "uf_code": "2040",
         "classe": "I",
         "type_admission": "R",
-        "debut": datetime.now().replace(microsecond=0).isoformat(),
+        "debut": maintenant.isoformat(),
     }
     correct = construire_adt(vers_sejour(patient, ligne, ufs), "A01")
     cas = {

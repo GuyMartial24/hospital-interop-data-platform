@@ -46,6 +46,37 @@ services:
       timeout: 5s
       retries: 5
 
+  # Serveur FHIR R4 de référence (HAPI), stockage dans PostgreSQL
+  hapi:
+    image: hapiproject/hapi:v9.0.0-1
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hapi
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      SPRING_DATASOURCE_DRIVERCLASSNAME: org.postgresql.Driver
+      SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT: ca.uhn.fhir.jpa.model.dialect.HapiFhirPostgresDialect
+      HAPI_FHIR_FHIR_VERSION: R4
+      JAVA_TOOL_OPTIONS: -Xmx1g
+    ports:
+      - "127.0.0.1:${FHIR_PORT:-8090}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # Achemine les messages acceptés de bronze vers FHIR (HL7 v2 -> Bundle FHIR R4)
+  routeur:
+    <<: *python
+    command: ["python", "-m", "interop.routeur"]
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-interop}
+      FHIR_URL: http://hapi:8080/fhir
+    depends_on:
+      postgres:
+        condition: service_healthy
+      hapi:
+        condition: service_started
+
   # Simulateur du logiciel de gestion administrative des patients, lancé à la demande :
   #   docker compose run --rm emetteur historique
   emetteur:

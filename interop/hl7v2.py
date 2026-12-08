@@ -10,12 +10,15 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import hl7
 
 VERSION = "2.5"
 ETABLISSEMENT = "HOPITAL_DEMO"
 APPLICATION_EAI = "EAI_DEMO"
+# HL7 v2 transmet l'heure locale de l'établissement, sans fuseau
+FUSEAU = ZoneInfo("Europe/Paris")
 EVENEMENTS_PRIS_EN_CHARGE = {"A01": "admission", "A03": "sortie"}
 
 # Codes d'erreur HL7 (table 0357)
@@ -40,6 +43,11 @@ def echapper(valeur: object) -> str:
         .replace("\r", " ")
         .replace("\n", " ")
     )
+
+
+def maintenant_local() -> datetime:
+    """Heure locale de l'hôpital, à la seconde, quel que soit le fuseau de la machine (UTC en conteneur)."""
+    return datetime.now(FUSEAU).replace(tzinfo=None, microsecond=0)
 
 
 def horodatage(dt: datetime) -> str:
@@ -131,10 +139,10 @@ class EnTete:
     horodatage_message: str
 
 
-def _champ(message: hl7.Message, chemin: str) -> str:
-    """Lit un champ par son chemin python-hl7 (ex. « PID.F3.R1.C1 ») ; chaîne vide s'il est absent."""
+def lire_champ(message: hl7.Message, chemin: str) -> str:
+    """Lit un champ par son chemin python-hl7 (ex. « PID.F3.R1.C1 »), déséchappé ; vide s'il est absent."""
     try:
-        return str(message[chemin]).strip()
+        return message.unescape(str(message[chemin]).strip())
     except (KeyError, IndexError):
         return ""
 
@@ -145,13 +153,13 @@ def lire_en_tete(brut: str) -> EnTete:
         raise ValueError("le message ne commence pas par un segment MSH")
     message = hl7.parse(brut)
     return EnTete(
-        id_controle=_champ(message, "MSH.F10"),
-        application_emettrice=_champ(message, "MSH.F3"),
-        etablissement_emetteur=_champ(message, "MSH.F4"),
-        type_message=_champ(message, "MSH.F9.R1.C1"),
-        evenement=_champ(message, "MSH.F9.R1.C2"),
-        version=_champ(message, "MSH.F12"),
-        horodatage_message=_champ(message, "MSH.F7"),
+        id_controle=lire_champ(message, "MSH.F10"),
+        application_emettrice=lire_champ(message, "MSH.F3"),
+        etablissement_emetteur=lire_champ(message, "MSH.F4"),
+        type_message=lire_champ(message, "MSH.F9.R1.C1"),
+        evenement=lire_champ(message, "MSH.F9.R1.C2"),
+        version=lire_champ(message, "MSH.F12"),
+        horodatage_message=lire_champ(message, "MSH.F7"),
     )
 
 
@@ -182,7 +190,7 @@ def valider(brut: str) -> EnTete:
     }
     if en_tete.evenement == "A03":
         obligatoires["PV1-45 (date de sortie)"] = "PV1.F45"
-    manquants = [nom for nom, chemin in obligatoires.items() if not _champ(message, chemin)]
+    manquants = [nom for nom, chemin in obligatoires.items() if not lire_champ(message, chemin)]
     if manquants:
         raise ErreurMessageInvalide("champ(s) absent(s) : " + ", ".join(manquants), ERR_CHAMP_OBLIGATOIRE)
     return en_tete
@@ -203,7 +211,7 @@ def construire_ack(
     en_tete vaut None quand le message reçu est illisible : l'ACK est alors
     émis sans référence au message d'origine.
     """
-    maintenant = maintenant or datetime.now()
+    maintenant = maintenant or maintenant_local()
     evenement = en_tete.evenement if en_tete else ""
     msh = (
         f"MSH|^~\\&|{APPLICATION_EAI}|{ETABLISSEMENT}|"
@@ -221,4 +229,4 @@ def construire_ack(
 def lire_ack(brut: str) -> tuple[str, str, str]:
     """Retourne (code MSA-1, identifiant acquitté MSA-2, texte MSA-3)."""
     message = hl7.parse(brut)
-    return _champ(message, "MSA.F1"), _champ(message, "MSA.F2"), _champ(message, "MSA.F3")
+    return lire_champ(message, "MSA.F1"), lire_champ(message, "MSA.F2"), lire_champ(message, "MSA.F3")
