@@ -9,6 +9,50 @@ x-python: &python
   image: hospital-interop/python:local
   restart: unless-stopped
 
+# Configuration commune aux composants Airflow (même image, même base, mêmes variables)
+x-airflow: &airflow
+  build:
+    context: .
+    dockerfile: airflow/Dockerfile
+  image: hospital-interop/airflow:local
+  restart: unless-stopped
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: Europe/Paris
+    # Les tâches rendent compte au serveur d'API ; jetons signés par un secret partagé (.env)
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-api-server:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?définir AIRFLOW_JWT_SECRET dans .env (python scripts/initialiser_env.py)}
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: "true"
+    # Empreinte réduite pour un poste de démonstration (6 Go pour toute la pile)
+    AIRFLOW__API__WORKERS: "1"
+    AIRFLOW__CORE__PARALLELISM: "2"
+    AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "2"
+    AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "60"
+    DBT_THREADS: "2"
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: admin:admin
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/mots_de_passe.json
+    AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?définir AIRFLOW_ADMIN_PASSWORD dans .env}
+    # Variables lues par les tâches (extraction, dbt, supervision)
+    FHIR_URL: http://hapi:8080/fhir
+    ENTREPOT_DATABASE_URL: postgresql://entrepot:${ENTREPOT_PASSWORD}@postgres:5432/${POSTGRES_DB:-interop}
+    SUPERVISION_DATABASE_URL: postgresql://supervision:${SUPERVISION_PASSWORD}@postgres:5432/${POSTGRES_DB:-interop}
+    ENTREPOT_PASSWORD: ${ENTREPOT_PASSWORD}
+    POSTGRES_DB: ${POSTGRES_DB:-interop}
+    DBT_HOST: postgres
+    DBT_PORT: "5432"
+    DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags:ro
+    - ./interop:/opt/projet/interop:ro
+    - ./entrepot:/opt/projet/entrepot:ro
+    - ./data:/opt/projet/data:ro
+  depends_on:
+    airflow-init:
+      condition: service_completed_successfully
+
 services:
   postgres:
     image: postgres:17.11-alpine
@@ -20,6 +64,8 @@ services:
       ENTREPOT_PASSWORD: ${ENTREPOT_PASSWORD:?définir ENTREPOT_PASSWORD dans .env}
       # Mot de passe du rôle supervision, créé par infra/postgres/init/30_supervision.sh
       SUPERVISION_PASSWORD: ${SUPERVISION_PASSWORD:?définir SUPERVISION_PASSWORD dans .env}
+      # Mot de passe du rôle lecture (gold seule), créé par infra/postgres/init/40_lecture.sh
+      LECTURE_PASSWORD: ${LECTURE_PASSWORD:?définir LECTURE_PASSWORD dans .env (python scripts/initialiser_env.py)}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -84,59 +130,93 @@ services:
       hapi:
         condition: service_started
 
-  # Orchestrateur : alimentation de l'entrepôt (toutes les 10 min) et supervision des flux (5 min).
-  # Mode « standalone » : planificateur, exécuteur local et interface dans un seul conteneur.
-  airflow:
-    build:
-      context: .
-      dockerfile: airflow/Dockerfile
-    image: hospital-interop/airflow:local
+  # Orchestrateur Airflow 3 : alimentation de l'entrepôt (10 min) et supervision des flux (5 min).
+  # Un conteneur par composant, comme en production : si l'un s'arrête (base redémarrée,
+  # erreur), Docker le relance seul, et son healthcheck dit s'il travaille vraiment.
+  #   airflow-init           migration du schéma de métadonnées (une fois, puis s'arrête)
+  #   airflow-api-server     interface web et API d'exécution des tâches
+  #   airflow-scheduler      planification ; exécute les tâches (LocalExecutor)
+  #   airflow-dag-processor  lecture des fichiers de DAG
+  airflow-init:
+    <<: *airflow
+    restart: "no"
+    command: ["airflow", "db", "migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  airflow-api-server:
+    <<: *airflow
     command:
       - bash
       - -c
-      # Écrit le fichier de mot de passe du compte admin (lu dans .env), puis lance Airflow
+      # Écrit le fichier de mot de passe du compte admin (lu dans .env), puis lance le serveur
       - |
         printf '{"admin": "%s"}' "$$AIRFLOW_ADMIN_PASSWORD" > /opt/airflow/mots_de_passe.json
-        exec airflow standalone
-    environment:
-      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow
-      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
-      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
-      AIRFLOW__CORE__DEFAULT_TIMEZONE: Europe/Paris
-      # Empreinte réduite pour un poste de démonstration (6 Go pour toute la pile)
-      AIRFLOW__API__WORKERS: "1"
-      AIRFLOW__CORE__PARALLELISM: "2"
-      AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "2"
-      AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "60"
-      DBT_THREADS: "2"
-      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: admin:admin
-      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/mots_de_passe.json
-      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?définir AIRFLOW_ADMIN_PASSWORD dans .env}
-      # Variables lues par les tâches (extraction, dbt, supervision)
-      FHIR_URL: http://hapi:8080/fhir
-      ENTREPOT_DATABASE_URL: postgresql://entrepot:${ENTREPOT_PASSWORD}@postgres:5432/${POSTGRES_DB:-interop}
-      SUPERVISION_DATABASE_URL: postgresql://supervision:${SUPERVISION_PASSWORD}@postgres:5432/${POSTGRES_DB:-interop}
-      ENTREPOT_PASSWORD: ${ENTREPOT_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB:-interop}
-      DBT_HOST: postgres
-      DBT_PORT: "5432"
-      DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
-    volumes:
-      - ./airflow/dags:/opt/airflow/dags:ro
-      - ./interop:/opt/projet/interop:ro
-      - ./entrepot:/opt/projet/entrepot:ro
-      - ./data:/opt/projet/data:ro
+        exec airflow api-server
     ports:
       - "127.0.0.1:${AIRFLOW_PORT:-8091}:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 60s
+
+  airflow-scheduler:
+    <<: *airflow
+    command: ["airflow", "scheduler"]
+    healthcheck:
+      # Serveur de santé interne du planificateur : répond tant que sa boucle tourne
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8974/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: ["airflow", "dag-processor"]
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type DagProcessorJob --hostname \"$${HOSTNAME}\""]
+      interval: 60s
+      timeout: 30s
+      retries: 5
+      start_period: 60s
+
+  # Tableaux de bord du pilotage hospitalier. Lit la couche gold avec le rôle « lecture ».
+  # Questions et tableaux de bord créés par : docker compose run --rm tableaux
+  metabase:
+    image: metabase/metabase:v0.65.9
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_HOST: postgres
+      MB_DB_PORT: "5432"
+      MB_DB_DBNAME: metabase
+      MB_DB_USER: ${POSTGRES_USER}
+      MB_DB_PASS: ${POSTGRES_PASSWORD}
+      MB_SITE_LOCALE: fr
+      MB_REPORT_TIMEZONE: Europe/Paris
+      JAVA_TIMEZONE: Europe/Paris
+      MB_ANON_TRACKING_ENABLED: "false"
+      MB_CHECK_FOR_UPDATES: "false"
+      # Sessions signées et connexions aux bases chiffrées dans la base applicative
+      MB_SESSION_SECRET_KEY: ${METABASE_SESSION_CLE:?définir METABASE_SESSION_CLE dans .env}
+      MB_ENCRYPTION_SECRET_KEY: ${METABASE_CHIFFREMENT_CLE:?définir METABASE_CHIFFREMENT_CLE dans .env}
+      # Metabot (facultatif) : clé du fournisseur d'IA, vide = désactivé
+      MB_LLM_ANTHROPIC_API_KEY: ${METABOT_ANTHROPIC_API_KEY:-}
+      JAVA_OPTS: -Xmx768m
+    ports:
+      - "127.0.0.1:${METABASE_PORT:-3000}:3000"
     depends_on:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/api/v2/monitor/health"]
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:3000/api/health"]
       interval: 15s
       timeout: 10s
-      retries: 20
-      start_period: 60s
+      retries: 30
+      start_period: 90s
     restart: unless-stopped
 
   # Extraction incrémentale FHIR -> bronze_fhir, avec le rôle entrepot (lancée par Airflow)
@@ -165,6 +245,25 @@ services:
       MLLP_PORT: "2575"
     depends_on:
       mllp-listener:
+        condition: service_healthy
+
+  # Création idempotente des tableaux de bord Metabase (compte admin, base gold, questions)
+  #   docker compose run --rm tableaux
+  tableaux:
+    <<: *python
+    restart: "no"
+    profiles: ["outils"]
+    command: ["python", "tableaux/provisionner_metabase.py"]
+    environment:
+      METABASE_URL: http://metabase:3000
+      METABASE_ADMIN_EMAIL: ${METABASE_ADMIN_EMAIL:-admin@hopital-demo.example}
+      METABASE_ADMIN_PASSWORD: ${METABASE_ADMIN_PASSWORD:?définir METABASE_ADMIN_PASSWORD dans .env}
+      LECTURE_PASSWORD: ${LECTURE_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-interop}
+    volumes:
+      - ./tableaux:/app/tableaux:ro
+    depends_on:
+      metabase:
         condition: service_healthy
 
 volumes:

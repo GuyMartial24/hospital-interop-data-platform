@@ -64,8 +64,19 @@ jobs:
           dbt build --profiles-dir .
       - name: DAG Airflow importés sans erreur
         run: |
-          docker compose exec -T airflow airflow dags list-import-errors --output plain | tee erreurs.txt
+          docker compose exec -T airflow-scheduler airflow dags list-import-errors --output plain | tee erreurs.txt
           ! grep -q "\.py" erreurs.txt
+      - name: Tableaux de bord Metabase créés, puis recréés sans doublon
+        run: |
+          docker compose run --rm -T tableaux
+          docker compose run --rm -T tableaux
+      - name: Le rôle lecture lit gold mais ni silver ni bronze, et n'écrit pas
+        run: |
+          lecture() { docker compose exec -T postgres sh -c 'PGPASSWORD="$LECTURE_PASSWORD" psql -h localhost -U lecture -d "$POSTGRES_DB" -tA -c "$0"' "$1"; }
+          lecture "select count(*) from gold.fct_sejours"
+          ! lecture "select 1 from silver.person limit 1"
+          ! lecture "select 1 from bronze.hl7_messages limit 1"
+          ! lecture "create table gold.essai (i int)"
       - name: Journaux en cas d'échec
         if: failure()
         run: docker compose logs

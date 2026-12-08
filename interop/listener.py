@@ -165,7 +165,15 @@ async def gerer_connexion(
 async def principal() -> None:
     """Ouvre le pool Postgres puis écoute sur MLLP_PORT jusqu'à SIGTERM ou SIGINT."""
     port = int(os.environ.get("MLLP_PORT", "2575"))
-    pool = AsyncConnectionPool(os.environ["DATABASE_URL"], min_size=1, max_size=5, open=False)
+    pool = AsyncConnectionPool(
+        os.environ["DATABASE_URL"],
+        min_size=1,
+        max_size=5,
+        open=False,
+        # Vérifie chaque connexion avant usage : après un redémarrage de PostgreSQL, les
+        # connexions mortes sont remplacées au lieu de faire échouer un message (ACK AE)
+        check=AsyncConnectionPool.check_connection,
+    )
     async with pool:
         await pool.wait()
         depot = DepotPostgres(pool)

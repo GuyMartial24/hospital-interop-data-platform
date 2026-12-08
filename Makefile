@@ -4,14 +4,21 @@
 COMPOSE = docker compose
 EMETTEUR = $(COMPOSE) run --rm -T emetteur
 
-.PHONY: init demo historique admission erreurs logs rejeu-fhir test qualite arret purge
+.PHONY: init demo tableaux rafraichir historique admission erreurs logs rejeu-fhir test qualite arret purge
 
-init:            ## Crée .env avec des secrets aléatoires (python scripts/initialiser_env.py)
+init:            ## Crée ou complète .env avec des secrets aléatoires (python scripts/initialiser_env.py)
 	python scripts/initialiser_env.py
 
 demo: init       ## Démarre toute la pile puis rejoue l'historique des séjours
 	$(COMPOSE) up -d --build --wait
 	$(EMETTEUR) historique
+	$(COMPOSE) run --rm tableaux
+
+tableaux:        ## Crée ou met à jour les tableaux de bord Metabase (idempotent)
+	$(COMPOSE) run --rm tableaux
+
+rafraichir:      ## Lance la chaîne de l'entrepôt sans attendre le prochain passage d'Airflow
+	$(COMPOSE) exec airflow-scheduler airflow dags trigger chaine_entrepot
 
 historique:      ## Rejoue l'historique (idempotent : un second rejeu ne crée aucun doublon)
 	$(EMETTEUR) historique

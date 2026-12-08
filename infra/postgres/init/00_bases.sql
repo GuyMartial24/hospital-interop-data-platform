@@ -6,3 +6,6 @@ CREATE DATABASE hapi;
 
 -- airflow : métadonnées de l'orchestrateur (DAG, exécutions, journaux de tâches)
 CREATE DATABASE airflow;
+
+-- metabase : base applicative de Metabase (questions, tableaux de bord, comptes)
+CREATE DATABASE metabase;

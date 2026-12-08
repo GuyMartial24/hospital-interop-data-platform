@@ -2,7 +2,7 @@
 
 Plateforme d'interopérabilité hospitalière de bout en bout : messages HL7 v2 (MLLP/ACK) → FHIR R4 → pseudonymisation RGPD → entrepôt OMOP CDM (dbt) → orchestration Airflow → tableaux de bord. 100 % données synthétiques (Synthea), lancement en une commande avec Docker Compose.
 
-> Projet en construction. Étapes 1 à 5 terminées : réception HL7 v2, conversion FHIR R4, pseudonymisation, entrepôt dbt, orchestration Airflow.
+> Projet en construction. Étapes 1 à 6 terminées : réception HL7 v2, conversion FHIR R4, pseudonymisation, entrepôt dbt, orchestration Airflow, tableaux de bord Metabase.
 
 ## Architecture cible
 
@@ -27,7 +27,7 @@ flowchart LR
 | 3 | Pseudonymisation HMAC-SHA256, clé hors du code | fait |
 | 4 | Entrepôt dbt en médaillon : OMOP CDM (silver) et étoile (gold), tests | fait |
 | 5 | Orchestration Airflow et supervision des flux | fait |
-| 6 | Tableaux de bord Metabase | à venir |
+| 6 | Tableaux de bord Metabase, provisionnés par le code | fait |
 
 ## Étape 1 : réception des messages HL7 v2
 
@@ -105,7 +105,7 @@ Détail des modèles, schéma en étoile et limites : [docs/entrepot.md](docs/en
 
 ## Étape 5 : orchestration Airflow et supervision des flux
 
-Airflow 3 tourne dans un seul conteneur (mode « standalone ») et porte deux DAG :
+Airflow 3 tourne en LocalExecutor, avec un conteneur par composant : serveur d'API, planificateur et processeur de DAG. Une migration du schéma (`airflow-init`) les précède. Deux DAG :
 
 | DAG | Fréquence | Rôle |
 |---|---|---|
@@ -115,21 +115,51 @@ Airflow 3 tourne dans un seul conteneur (mode « standalone ») et porte deux DA
 - **Une couche n'est publiée que si ses tests passent.** Chaque étape dbt construit puis teste sa couche. Un test en échec arrête la chaîne, et les tableaux de bord ne lisent jamais une couche gold bâtie sur des données non contrôlées.
 - **EAI et ETL, chacun à sa place.** Les messages HL7 circulent au fil de l'eau (récepteur, puis routeur, en quelques secondes) : c'est le rôle d'un EAI. Airflow ne pilote que le chargement par lots de l'entrepôt : c'est le rôle d'un ETL. L'orchestrateur ne se trouve jamais sur le chemin d'un message patient.
 - **La supervision voit les flux, pas les patients.** Le DAG de supervision utilise un rôle PostgreSQL qui lit les métadonnées des messages (horodatage, type, ACK, statut) colonne par colonne, mais jamais leur contenu. `SELECT message_brut` lui renvoie `permission denied`. La tâche passe en rouge si un message attend depuis plus de 15 minutes, si une conversion échoue, ou si le taux de rejet dépasse 5 %. En production, cet échec déclencherait l'alerte d'astreinte.
+- **Chaque composant se relance seul.** Le mode « standalone » d'Airflow, prévu pour le développement, regroupe tous les composants dans un seul processus parent. Lors d'un test de redémarrage de PostgreSQL, son planificateur s'est arrêté sans être relancé, et le healthcheck, limité à l'interface, restait vert. Découpé en conteneurs, chaque composant qui s'arrête est relancé par Docker. Le planificateur expose aussi son propre point de santé. Testé : après un redémarrage de PostgreSQL, toute la pile repart sans intervention. Il n'y a pas de triggerer, car aucune tâche n'est différée : `/api/v2/monitor/health` le signale donc absent.
 - **Environnements séparés.** dbt et le package `interop` tournent dans un environnement Python distinct de celui d'Airflow, pour éviter tout conflit de dépendances. Le code est monté en lecture seule.
 
 Interface : http://localhost:8091, compte `admin`, mot de passe `AIRFLOW_ADMIN_PASSWORD` dans `.env`.
+
+## Étape 6 : tableaux de bord Metabase
+
+Le tableau de bord « Pilotage hospitalier : activité et lits » répond aux questions d'une direction ou d'un cadre de pôle :
+
+| Indicateur | Définition |
+|---|---|
+| Patients présents, au total et par service | séjours ouverts : admission reçue, sortie pas encore reçue ; capacité en lits du service |
+| Admissions sur 24 h, dernières admissions | suivi en direct : une admission envoyée en HL7 apparaît en tête de liste |
+| Durée moyenne de séjour (DMS) | hospitalisations terminées, globale et par service |
+| Taux d'occupation | patients présents à minuit / lits installés, par jour et par service |
+| Admissions par jour, par mois et par pôle | urgences et hospitalisations ; pôle en vigueur à la date d'admission (SCD2) |
+| Pyramide des âges, modes d'entrée | profil des patients hospitalisés |
+
+- **Tableaux de bord écrits dans le code.** Chaque question est une requête SQL versionnée dans [tableaux/requetes/](tableaux/requetes/). Le script [tableaux/provisionner_metabase.py](tableaux/provisionner_metabase.py) crée, par l'API de Metabase, le compte administrateur, la connexion à l'entrepôt, les questions et la disposition du tableau de bord. Il est idempotent : relancé, il met à jour au lieu de dupliquer. Un tableau de bord se relit en revue de code et se reconstruit à l'identique sur un autre poste.
+- **Metabase ne voit que la couche gold.** Il se connecte avec le rôle PostgreSQL `lecture`, limité au schéma gold, déjà pseudonymisé et contrôlé par les tests dbt. Le rôle est en lecture seule par construction (`default_transaction_read_only`) et ses requêtes sont coupées au bout de 30 secondes. Le même rôle servira aux requêtes générées par IA : une requête mal formée ou malveillante ne peut ni écrire, ni lire les couches identifiantes. La CI vérifie ces refus.
+- **Metabot (facultatif).** L'assistant IA de Metabase répond aux questions en langage naturel. Il s'active en renseignant `METABOT_ANTHROPIC_API_KEY` dans `.env`. Il n'interroge alors que la couche gold.
+
+Interface : http://localhost:3000, compte `METABASE_ADMIN_EMAIL` et mot de passe `METABASE_ADMIN_PASSWORD` dans `.env`. Ajouter `#refresh=60` à l'adresse du tableau de bord pour qu'il se rafraîchisse chaque minute pendant une démonstration.
+
+**Démonstration en direct**, de l'admission au tableau de bord :
+
+```bash
+docker compose run --rm emetteur admission --nombre 1   # ADT^A01 envoyé en MLLP, ACK AA reçu
+docker compose exec airflow-scheduler airflow dags trigger chaine_entrepot   # sans attendre
+```
+
+Environ une minute plus tard, l'admission apparaît en tête des « Dernières admissions », et le compteur « Patients présents » augmente de un.
 
 ## Démarrage
 
 Prérequis : Docker et Python 3.12.
 
 ```bash
-python scripts/initialiser_env.py          # crée .env avec des secrets aléatoires
-docker compose up -d --build --wait        # PostgreSQL, récepteur MLLP, HAPI FHIR, routeur, Airflow
+python scripts/initialiser_env.py          # crée .env (ou le complète) avec des secrets aléatoires
+docker compose up -d --build --wait        # PostgreSQL, récepteur MLLP, HAPI FHIR, routeur, Airflow, Metabase
 docker compose run --rm emetteur historique  # rejoue 12 mois de séjours (A01 et A03)
 docker compose run --rm emetteur erreurs     # montre les acquittements AE et AR
 docker compose run --rm emetteur admission --nombre 3   # admissions en direct
 docker compose logs -f mllp-listener       # suivre les ACK en direct
+docker compose run --rm tableaux           # crée les tableaux de bord Metabase
 ```
 
 L'entrepôt est ensuite alimenté par Airflow toutes les 10 minutes. Pour le déclencher sans attendre, utiliser le bouton « Trigger » du DAG `chaine_entrepot`. Lancement manuel, hors Airflow :
@@ -139,7 +169,7 @@ docker compose run --rm extraction         # FHIR -> bronze_fhir
 cd entrepot && set -a && . ../.env && set +a && dbt build --profiles-dir .   # entrepôt et tests
 ```
 
-Sous Linux ou macOS, le `Makefile` propose les mêmes commandes (`make demo`, `make admission`, `make erreurs`, `make logs`).
+Sous Linux ou macOS, le `Makefile` propose les mêmes commandes (`make demo`, `make admission`, `make rafraichir`, `make tableaux`, `make erreurs`, `make logs`).
 
 Développement :
 
@@ -169,8 +199,9 @@ Les patients et séjours viennent de [Synthea](https://github.com/synthetichealt
 | [interop/extraction_fhir.py](interop/extraction_fhir.py) | extraction incrémentale FHIR vers bronze_fhir |
 | [interop/supervision.py](interop/supervision.py) | indicateurs de santé des flux HL7 et seuils d'alerte |
 | [airflow/](airflow/) | image Airflow et DAG (chaîne de l'entrepôt, supervision des flux) |
+| [tableaux/](tableaux/) | requêtes SQL du pilotage et création des tableaux de bord Metabase par API |
 | [entrepot/](entrepot/) | projet dbt : staging, OMOP (silver), étoile (gold), snapshot, tests |
-| [infra/postgres/init/](infra/postgres/init/) | schéma bronze, bases FHIR et Airflow, rôles entrepot et supervision |
+| [infra/postgres/init/](infra/postgres/init/) | schéma bronze, bases FHIR, Airflow et Metabase, rôles entrepot, supervision et lecture |
 | [docs/mapping_hl7v2_fhir.md](docs/mapping_hl7v2_fhir.md) | correspondance HL7 v2 vers FHIR |
 | [docs/pseudonymisation.md](docs/pseudonymisation.md) | règles de pseudonymisation, gestion de la clé, limites RGPD |
 | [docs/entrepot.md](docs/entrepot.md) | couches du médaillon, OMOP, modèle en étoile, tests |

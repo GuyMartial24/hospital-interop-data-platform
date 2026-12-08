@@ -1,5 +1,6 @@
 #!/bin/sh
-# Rôle « entrepot » : utilisé par l'extraction FHIR, dbt et les tableaux de bord.
+# Rôle « entrepot » : utilisé par l'extraction FHIR et dbt (les tableaux de bord
+# utilisent le rôle « lecture », limité à gold : voir 40_lecture.sh).
 # Il possède les schémas de l'entrepôt (bronze_fhir, silver, gold, snapshots) et
 # n'a AUCUN droit sur le schéma bronze, qui contient les messages HL7 identifiants :
 # la séparation entre zone d'interopérabilité et entrepôt est appliquée par la base.
