@@ -6,3 +6,4 @@ ruff==0.17.6
 # Entrepôt (modèles dbt)
 dbt-core==1.12.8
 dbt-postgres==1.11.0
+sqlglot==30.39.0

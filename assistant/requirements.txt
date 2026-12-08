@@ -1,0 +1,7 @@
+# Dépendances de l'assistant (image séparée : Streamlit et pandas restent hors des services HL7)
+streamlit==1.68.0
+pandas==3.1.2
+sqlglot==30.39.0
+httpx==0.29.0
+psycopg[binary]==3.3.10
+tzdata==2026.6

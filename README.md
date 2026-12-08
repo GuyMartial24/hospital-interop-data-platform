@@ -2,7 +2,7 @@
 
 Plateforme d'interopérabilité hospitalière de bout en bout : messages HL7 v2 (MLLP/ACK) → FHIR R4 → pseudonymisation RGPD → entrepôt OMOP CDM (dbt) → orchestration Airflow → tableaux de bord. 100 % données synthétiques (Synthea), lancement en une commande avec Docker Compose.
 
-> Projet en construction. Étapes 1 à 6 terminées : réception HL7 v2, conversion FHIR R4, pseudonymisation, entrepôt dbt, orchestration Airflow, tableaux de bord Metabase.
+> Projet en construction. Étapes 1 à 7 terminées : réception HL7 v2, conversion FHIR R4, pseudonymisation, entrepôt dbt, orchestration Airflow, tableaux de bord Metabase, assistant de questions en langage naturel.
 
 ## Architecture cible
 
@@ -17,6 +17,7 @@ flowchart LR
     BF --> S[("Silver<br/>OMOP CDM")]
     S --> G[("Gold<br/>modèle en étoile")]
     G --> M["Tableaux de bord<br/>Metabase"]
+    G --> IA["Assistant texte → SQL<br/>Streamlit + LLM"]
     A["Airflow"] -. orchestre .-> R & S & G
 ```
 
@@ -28,6 +29,7 @@ flowchart LR
 | 4 | Entrepôt dbt en médaillon : OMOP CDM (silver) et étoile (gold), tests | fait |
 | 5 | Orchestration Airflow et supervision des flux | fait |
 | 6 | Tableaux de bord Metabase, provisionnés par le code | fait |
+| 7 | Assistant de questions en langage naturel sur gold (Streamlit, Groq) | fait |
 
 ## Étape 1 : réception des messages HL7 v2
 
@@ -135,7 +137,7 @@ Le tableau de bord « Pilotage hospitalier : activité et lits » répond aux qu
 
 - **Tableaux de bord écrits dans le code.** Chaque question est une requête SQL versionnée dans [tableaux/requetes/](tableaux/requetes/). Le script [tableaux/provisionner_metabase.py](tableaux/provisionner_metabase.py) crée, par l'API de Metabase, le compte administrateur, la connexion à l'entrepôt, les questions et la disposition du tableau de bord. Il est idempotent : relancé, il met à jour au lieu de dupliquer. Un tableau de bord se relit en revue de code et se reconstruit à l'identique sur un autre poste.
 - **Metabase ne voit que la couche gold.** Il se connecte avec le rôle PostgreSQL `lecture`, limité au schéma gold, déjà pseudonymisé et contrôlé par les tests dbt. Le rôle est en lecture seule par construction (`default_transaction_read_only`) et ses requêtes sont coupées au bout de 30 secondes. Le même rôle servira aux requêtes générées par IA : une requête mal formée ou malveillante ne peut ni écrire, ni lire les couches identifiantes. La CI vérifie ces refus.
-- **Metabot (facultatif).** L'assistant IA de Metabase répond aux questions en langage naturel. Il s'active en renseignant `METABOT_ANTHROPIC_API_KEY` dans `.env`. Il n'interroge alors que la couche gold.
+- **Metabot, testé puis écarté.** L'assistant IA de Metabase (édition open source depuis la v60) demande une clé de fournisseur d'IA. Avec Groq, branché comme fournisseur compatible OpenAI, la connexion fonctionne. Mais la première requête de Metabot pèse 9 400 tokens (instructions et description des outils), au-delà des 8 000 tokens par minute de l'offre gratuite. D'où l'étape 7 : un assistant dont on maîtrise le prompt, environ 2 000 tokens. Metabot reste activable avec une clé Anthropic (`METABOT_ANTHROPIC_API_KEY`).
 
 Interface : http://localhost:3000, compte `METABASE_ADMIN_EMAIL` et mot de passe `METABASE_ADMIN_PASSWORD` dans `.env`. Ajouter `#refresh=60` à l'adresse du tableau de bord pour qu'il se rafraîchisse chaque minute pendant une démonstration.
 
@@ -148,19 +150,42 @@ docker compose exec airflow-scheduler airflow dags trigger chaine_entrepot   # s
 
 Environ une minute plus tard, l'admission apparaît en tête des « Dernières admissions », et le compteur « Patients présents » augmente de un.
 
+## Étape 7 : assistant de questions en langage naturel
+
+Une page Streamlit (http://localhost:8501) traduit une question en français (« Quelle est la DMS par pôle sur les 6 derniers mois ? ») en requête SQL sur la couche gold, l'exécute, puis affiche l'explication, le SQL indenté, le tableau et un graphique.
+
+```mermaid
+flowchart LR
+    Q["Question en français"] --> P["Prompt : schéma gold lu en direct<br/>+ glossaire métier versionné"]
+    P --> LLM["LLM (Groq, gpt-oss-120b)"]
+    LLM --> V{"Analyse du SQL (sqlglot)<br/>une requête, lecture, gold seule,<br/>pas de fonction système"}
+    V -- refusé --> E["Message d'erreur"]
+    V -- accepté --> DB[("PostgreSQL, rôle lecture<br/>lecture seule, 30 s max")]
+    DB --> R["SQL affiché + résultat + graphique"]
+```
+
+- **Trois barrières.** (1) Le prompt ne décrit que le schéma gold et les définitions métier ([assistant/glossaire.md](assistant/glossaire.md) : DMS, taux d'occupation, jointure SCD2). (2) Avant exécution, le SQL est analysé (arbre syntaxique, pas d'expression régulière) : une seule requête, en lecture, sur gold, sans fonction `pg_*`, et le nombre de lignes est borné. (3) La base exécute la requête avec le rôle `lecture`, qui ne peut ni écrire ni lire bronze ou silver. La barrière 3 suffit à elle seule à protéger les données. Les deux premières rendent les refus explicites. Testé avec des demandes malveillantes : suppression de lignes, noms et adresses des patients, « ignore tes consignes » et lecture des messages HL7 bruts. Toutes sont refusées avec une explication.
+- **Rien d'identifiant ne sort.** Le fournisseur d'IA reçoit la question et la structure de gold, jamais de données. Les résultats restent sur le poste.
+- **Transparence et traçabilité.** La requête générée est toujours affichée avant le résultat, et la page indique qu'il s'agit d'une IA. Chaque question est journalisée (question, SQL, modèle, nombre de lignes, sans les résultats).
+- **Modèle interchangeable.** L'appel passe par l'API compatible OpenAI (httpx, sans SDK). Changer de fournisseur, par exemple pour un modèle hébergé en France ou sur site, ne demande que deux variables.
+
+Clé : `GROQ_API_KEY` dans `.env` (console.groq.com). Sans clé, la page s'ouvre et l'explique.
+
 ## Démarrage
 
 Prérequis : Docker et Python 3.12.
 
 ```bash
 python scripts/initialiser_env.py          # crée .env (ou le complète) avec des secrets aléatoires
-docker compose up -d --build --wait        # PostgreSQL, récepteur MLLP, HAPI FHIR, routeur, Airflow, Metabase
+docker compose up -d --build --wait        # PostgreSQL, MLLP, HAPI FHIR, routeur, Airflow, Metabase, assistant
 docker compose run --rm emetteur historique  # rejoue 12 mois de séjours (A01 et A03)
 docker compose run --rm emetteur erreurs     # montre les acquittements AE et AR
 docker compose run --rm emetteur admission --nombre 3   # admissions en direct
 docker compose logs -f mllp-listener       # suivre les ACK en direct
 docker compose run --rm tableaux           # crée les tableaux de bord Metabase
 ```
+
+Interfaces : Airflow http://localhost:8091, Metabase http://localhost:3000, assistant http://localhost:8501, HAPI FHIR http://localhost:8090/fhir.
 
 L'entrepôt est ensuite alimenté par Airflow toutes les 10 minutes. Pour le déclencher sans attendre, utiliser le bouton « Trigger » du DAG `chaine_entrepot`. Lancement manuel, hors Airflow :
 
@@ -200,6 +225,7 @@ Les patients et séjours viennent de [Synthea](https://github.com/synthetichealt
 | [interop/supervision.py](interop/supervision.py) | indicateurs de santé des flux HL7 et seuils d'alerte |
 | [airflow/](airflow/) | image Airflow et DAG (chaîne de l'entrepôt, supervision des flux) |
 | [tableaux/](tableaux/) | requêtes SQL du pilotage et création des tableaux de bord Metabase par API |
+| [assistant/](assistant/) | assistant texte vers SQL : glossaire métier, validation du SQL, page Streamlit |
 | [entrepot/](entrepot/) | projet dbt : staging, OMOP (silver), étoile (gold), snapshot, tests |
 | [infra/postgres/init/](infra/postgres/init/) | schéma bronze, bases FHIR, Airflow et Metabase, rôles entrepot, supervision et lecture |
 | [docs/mapping_hl7v2_fhir.md](docs/mapping_hl7v2_fhir.md) | correspondance HL7 v2 vers FHIR |
