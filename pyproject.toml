@@ -1,0 +1,25 @@
+[project]
+name = "hospital-interop-data-platform"
+version = "0.1.0"
+description = "Chaîne d'interopérabilité hospitalière : HL7 v2 (MLLP) vers FHIR R4, pseudonymisation, entrepôt OMOP."
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+# E/W : pycodestyle (PEP 8), F : pyflakes, I : ordre des imports, N : nommage (PEP 8),
+# D : docstrings (PEP 257), UP : syntaxe moderne, B : erreurs probables, SIM : simplifications
+select = ["E", "W", "F", "I", "N", "D", "UP", "B", "SIM"]
+# D401 (mode impératif) ne s'applique qu'aux docstrings en anglais ;
+# N818 : les exceptions portent le préfixe français « Erreur » plutôt que le suffixe « Error ».
+ignore = ["D401", "N818"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

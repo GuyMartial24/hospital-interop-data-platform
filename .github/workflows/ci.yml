@@ -1,0 +1,45 @@
+# Intégration continue : qualité du code, tests, puis démonstration complète sous Docker
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  qualite-et-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - run: pip install -r requirements-dev.txt
+      - name: PEP 8 et PEP 257 (ruff)
+        run: ruff check . && ruff format --check .
+      - name: Une docstring par fonction
+        run: python scripts/verifier_docstrings.py
+      - name: Tests
+        run: python -m pytest -q
+
+  bout-en-bout:
+    needs: qualite-et-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Secrets de démonstration
+        run: python scripts/initialiser_env.py
+      - name: Démarrage de la pile
+        run: docker compose up -d --build --wait
+      - name: Rejeu de l'historique ADT
+        run: docker compose run --rm -T emetteur historique
+      - name: Tous les messages sont acceptés et tracés en bronze
+        run: |
+          rejets=$(docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tA'             < infra/postgres/controles/messages_rejetes.sql)
+          echo "messages non acceptés : $rejets"
+          test "$rejets" = "0"
+      - name: Journaux en cas d'échec
+        if: failure()
+        run: docker compose logs

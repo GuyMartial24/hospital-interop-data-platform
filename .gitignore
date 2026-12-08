@@ -1,0 +1,20 @@
+# Environnement virtuel Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Secrets et configuration locale
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# Éditeur / système
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Consignes locales de l'assistant de développement
+CLAUDE.md

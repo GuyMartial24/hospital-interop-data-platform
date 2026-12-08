@@ -1,0 +1,4 @@
+# Dépendances d'exécution des services Python (récepteur MLLP, émetteur, routeur FHIR)
+hl7==0.6.0
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4
