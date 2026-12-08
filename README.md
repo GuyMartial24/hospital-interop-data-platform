@@ -2,7 +2,7 @@
 
 Plateforme d'interopérabilité hospitalière de bout en bout : messages HL7 v2 (MLLP/ACK) → FHIR R4 → pseudonymisation RGPD → entrepôt OMOP CDM (dbt) → orchestration Airflow → tableaux de bord. 100 % données synthétiques (Synthea), lancement en une commande avec Docker Compose.
 
-> Projet en construction. Étapes 1 (réception HL7 v2) et 2 (conversion FHIR R4) terminées.
+> Projet en construction. Étapes 1 (réception HL7 v2), 2 (conversion FHIR R4) et 3 (pseudonymisation) terminées.
 
 ## Architecture cible
 
@@ -23,7 +23,7 @@ flowchart LR
 |---|---|---|
 | 1 | Réception HL7 v2 sur MLLP, acquittements, traçabilité en bronze | fait |
 | 2 | Conversion HL7 v2 → FHIR R4 (Patient, Encounter, Location) vers HAPI FHIR | fait |
-| 3 | Pseudonymisation HMAC-SHA256, clé hors du code | à venir |
+| 3 | Pseudonymisation HMAC-SHA256, clé hors du code | fait |
 | 4 | Entrepôt dbt en médaillon : OMOP CDM (silver) et étoile (gold), tests | à venir |
 | 5 | Orchestration Airflow | à venir |
 | 6 | Tableaux de bord Metabase | à venir |
@@ -66,6 +66,24 @@ Table de correspondance champ par champ : [docs/mapping_hl7v2_fhir.md](docs/mapp
 
 Le serveur FHIR est consultable sur http://localhost:8090. Par exemple, http://localhost:8090/fhir/Encounter?status=in-progress liste les patients présents.
 
+## Étape 3 : pseudonymisation
+
+Les données identifiantes **s'arrêtent à la couche bronze**, c'est-à-dire la zone d'interopérabilité à accès restreint. Avant la conversion FHIR, le routeur pseudonymise chaque mouvement :
+
+| Donnée | Dans bronze | Dans FHIR et l'entrepôt |
+|---|---|---|
+| IPP, numéro de séjour | en clair | HMAC-SHA256 avec clé secrète (pseudonyme stable) |
+| Nom, prénom, adresse | en clair | supprimés |
+| Date de naissance | complète | année et mois |
+| Code postal | complet | 3 premiers caractères |
+| Sexe, UF, dates et modes d'entrée et de sortie | conservés | conservés |
+
+- **Clé hors du code.** La clé est lue dans `.env`, généré aléatoirement par `scripts/initialiser_env.py`. Sans clé valide (au moins 32 octets), le routeur refuse de démarrer : aucun chemin du code n'envoie de données en clair à FHIR.
+- **HMAC plutôt qu'un hachage simple.** Un IPP a peu de valeurs possibles : son simple SHA-256 se retrouverait par essai exhaustif. Le HMAC l'empêche sans la clé.
+- **Traçabilité.** Les ressources portent l'étiquette FHIR `PSEUDED`, et la version de la clé figure dans le système d'identifiant.
+- **Rotation de clé ou changement de règles.** `make rejeu-fhir` reconstruit le serveur FHIR à partir de bronze, sans rien redemander au logiciel émetteur.
+- **Pseudonymisation, pas anonymisation.** Au sens du RGPD, les données restent personnelles. Risques résiduels (dates exactes, petits effectifs) et réponses possibles en production : [docs/pseudonymisation.md](docs/pseudonymisation.md).
+
 ## Démarrage
 
 Prérequis : Docker et Python 3.12.
@@ -104,7 +122,9 @@ Les patients et séjours viennent de [Synthea](https://github.com/synthetichealt
 | [interop/listener.py](interop/listener.py) | récepteur MLLP : validation, écriture en bronze, ACK |
 | [interop/emetteur.py](interop/emetteur.py) | simulateur du logiciel de GAM (historique, direct, erreurs) |
 | [interop/fhir.py](interop/fhir.py) | conversion d'un message ADT en Bundle FHIR R4 |
+| [interop/pseudonymisation.py](interop/pseudonymisation.py) | pseudonymes HMAC-SHA256, suppression des données identifiantes |
 | [interop/routeur.py](interop/routeur.py) | acheminement de bronze vers le serveur FHIR, reprise sur erreur |
 | [infra/postgres/init/](infra/postgres/init/) | schéma bronze, base du serveur FHIR |
 | [docs/mapping_hl7v2_fhir.md](docs/mapping_hl7v2_fhir.md) | correspondance HL7 v2 vers FHIR |
+| [docs/pseudonymisation.md](docs/pseudonymisation.md) | règles de pseudonymisation, gestion de la clé, limites RGPD |
 | [tests/](tests/) | tests unitaires et tests du récepteur sur un vrai socket |

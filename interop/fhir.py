@@ -12,6 +12,9 @@ La mise à jour conditionnelle rend l'envoi idempotent : rejouer un message
 réécrit les mêmes ressources au lieu d'en créer de nouvelles. L'A01 crée le
 séjour « in-progress », l'A03 le passe à « finished » avec sa date de sortie.
 
+Le message est pseudonymisé avant conversion (interop/pseudonymisation.py) : aucune
+donnée identifiante n'est envoyée au serveur FHIR.
+
 Table de correspondance détaillée : docs/mapping_hl7v2_fhir.md
 """
 
@@ -20,23 +23,27 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 import hl7
 
 from interop.hl7v2 import FUSEAU, lire_champ, valider
 
+if TYPE_CHECKING:  # import réservé au typage, pour éviter un import circulaire
+    from interop.pseudonymisation import Pseudonymiseur
+
 # Systèmes d'identifiants de l'hôpital fictif (en production : OID de l'établissement)
 BASE_SID = "https://hopital-demo.example/fhir/sid"
-SID_IPP = f"{BASE_SID}/ipp"
-SID_NDA = f"{BASE_SID}/nda"
 SID_UF = f"{BASE_SID}/uf"
-SID_MESSAGE = f"{BASE_SID}/hl7v2-msh10"
 
 # Terminologies HL7 publiées pour FHIR
 CS_ACT_CODE = "http://terminology.hl7.org/CodeSystem/v3-ActCode"
 CS_V2_0007 = "http://terminology.hl7.org/CodeSystem/v2-0007"  # type d'admission
 CS_SORTIE = "http://terminology.hl7.org/CodeSystem/discharge-disposition"
 CS_V2_0203 = "http://terminology.hl7.org/CodeSystem/v2-0203"  # type d'identifiant
+CS_V3_OBSERVATION_VALUE = (
+    "http://terminology.hl7.org/CodeSystem/v3-ObservationValue"  # étiquettes de sécurité
+)
 
 ESPACE_UUID = uuid.UUID("6f1d3c52-8a0e-4b8e-9a51-1d2f0c7e9b10")
 
@@ -79,6 +86,8 @@ class MouvementADT:
     debut: str  # horodatage HL7
     fin: str
     mode_sortie: str
+    pseudonymise: bool = False
+    version_pseudonymisation: str = ""
 
 
 # ---------------------------------------------------------------- lecture HL7
@@ -116,8 +125,10 @@ def lire_mouvement(brut: str) -> MouvementADT:
 
 
 def date_fhir(valeur: str) -> str:
-    """Convertit une date HL7 (AAAAMMJJ) en date FHIR (AAAA-MM-JJ)."""
+    """Convertit une date HL7 (AAAAMMJJ, ou AAAAMM une fois pseudonymisée) en date FHIR."""
     try:
+        if len(valeur) == 6:  # date partielle, autorisée par FHIR : AAAA-MM
+            return datetime.strptime(valeur, "%Y%m").strftime("%Y-%m")
         return datetime.strptime(valeur[:8], "%Y%m%d").date().isoformat()
     except ValueError as exc:
         raise ErreurConversion(f"date invalide : {valeur!r}") from exc
@@ -144,35 +155,48 @@ def urn(*parties: str) -> str:
     return f"urn:uuid:{uuid.uuid5(ESPACE_UUID, '|'.join(parties))}"
 
 
+def systeme(mvt: MouvementADT, nature: str) -> str:
+    """Système d'identifiant : celui de l'hôpital, ou celui des pseudonymes (avec version de clé)."""
+    if mvt.pseudonymise:
+        return f"{BASE_SID}/{nature}-pseudo/{mvt.version_pseudonymisation}"
+    return f"{BASE_SID}/{nature}"
+
+
+def meta_securite(mvt: MouvementADT) -> dict:
+    """Étiquette FHIR « PSEUDED » signalant une ressource pseudonymisée ; vide sinon."""
+    if not mvt.pseudonymise:
+        return {}
+    return {"security": [{"system": CS_V3_OBSERVATION_VALUE, "code": "PSEUDED", "display": "pseudonymized"}]}
+
+
 # ----------------------------------------------------------- ressources FHIR
 
 
 def patient(mvt: MouvementADT) -> dict:
-    """Ressource Patient : identité administrative (pseudonymisée à l'étape 3)."""
-    ressource = {
-        "resourceType": "Patient",
-        "identifier": [
-            {
-                "use": "usual",
-                "type": {"coding": [{"system": CS_V2_0203, "code": "PI"}]},
-                "system": SID_IPP,
-                "value": mvt.ipp,
-            }
-        ],
-        "name": [{"use": "official", "family": mvt.nom, "given": [mvt.prenom] if mvt.prenom else []}],
-        "gender": coder(SEXES, mvt.sexe or "U", "PID-8 (sexe)"),
-        "birthDate": date_fhir(mvt.date_naissance),
+    """Ressource Patient : identifiant (pseudonyme), sexe, date et lieu de naissance généralisés."""
+    identifiant = {"use": "usual", "system": systeme(mvt, "ipp"), "value": mvt.ipp}
+    if not mvt.pseudonymise:
+        identifiant["type"] = {"coding": [{"system": CS_V2_0203, "code": "PI"}]}
+    ressource = {"resourceType": "Patient", "identifier": [identifiant]}
+    if meta_securite(mvt):
+        ressource["meta"] = meta_securite(mvt)
+    # Les éléments identifiants ne sont écrits que s'ils sont présents (absents une fois pseudonymisés)
+    if mvt.nom or mvt.prenom:
+        nom = {"use": "official", "family": mvt.nom}
+        if mvt.prenom:
+            nom["given"] = [mvt.prenom]
+        ressource["name"] = [nom]
+    ressource["gender"] = coder(SEXES, mvt.sexe or "U", "PID-8 (sexe)")
+    ressource["birthDate"] = date_fhir(mvt.date_naissance)
+    adresse = {
+        "use": "home",
+        "line": [mvt.adresse] if mvt.adresse else None,
+        "city": mvt.ville or None,
+        "postalCode": mvt.code_postal or None,
+        "country": mvt.pays or None,
     }
-    if mvt.ville or mvt.code_postal:
-        ressource["address"] = [
-            {
-                "use": "home",
-                "line": [mvt.adresse] if mvt.adresse else [],
-                "city": mvt.ville,
-                "postalCode": mvt.code_postal,
-                "country": mvt.pays,
-            }
-        ]
+    if any(v for k, v in adresse.items() if k != "use"):
+        ressource["address"] = [{k: v for k, v in adresse.items() if v}]
     return ressource
 
 
@@ -206,8 +230,8 @@ def encounter(mvt: MouvementADT, ref_patient: str, ref_location: str) -> dict:
     ressource = {
         "resourceType": "Encounter",
         # Lien de traçabilité vers le message source conservé en bronze
-        "meta": {"source": f"urn:hl7v2:{mvt.application_emettrice}:{mvt.id_controle}"},
-        "identifier": [{"use": "official", "system": SID_NDA, "value": mvt.nda}],
+        "meta": {"source": f"urn:hl7v2:{mvt.application_emettrice}:{mvt.id_controle}", **meta_securite(mvt)},
+        "identifier": [{"use": "official", "system": systeme(mvt, "nda"), "value": mvt.nda}],
         "status": "finished" if sortie else "in-progress",
         "class": {"system": CS_ACT_CODE, "code": code_classe, "display": libelle_classe},
         "type": [
@@ -252,13 +276,22 @@ def vers_bundle(mvt: MouvementADT) -> dict:
         "resourceType": "Bundle",
         "type": "transaction",
         "entry": [
-            _entree(ref_patient, patient(mvt), SID_IPP, mvt.ipp),
+            _entree(ref_patient, patient(mvt), systeme(mvt, "ipp"), mvt.ipp),
             _entree(ref_location, location(mvt), SID_UF, mvt.uf_code),
-            _entree(urn("Encounter", mvt.nda), encounter(mvt, ref_patient, ref_location), SID_NDA, mvt.nda),
+            _entree(
+                urn("Encounter", mvt.nda),
+                encounter(mvt, ref_patient, ref_location),
+                systeme(mvt, "nda"),
+                mvt.nda,
+            ),
         ],
     }
 
 
-def convertir(brut: str) -> dict:
-    """Message HL7 v2 brut -> Bundle FHIR R4 transactionnel."""
-    return vers_bundle(lire_mouvement(brut))
+def convertir(brut: str, pseudonymiseur: Pseudonymiseur) -> dict:
+    """Message HL7 v2 brut -> Bundle FHIR R4 transactionnel, pseudonymisé.
+
+    Le pseudonymiseur est obligatoire : il n'existe pas de chemin qui enverrait
+    des données identifiantes au serveur FHIR.
+    """
+    return vers_bundle(pseudonymiseur.appliquer(lire_mouvement(brut)))

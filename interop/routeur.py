@@ -2,7 +2,7 @@
 
 Fonctionnement, en boucle :
   1. prendre par lots, dans l'ordre d'arrivée, les messages « a_router » ;
-  2. convertir chaque message HL7 v2 en Bundle FHIR transactionnel ;
+  2. pseudonymiser chaque message et le convertir en Bundle FHIR transactionnel ;
   3. l'envoyer au serveur FHIR et noter le résultat dans bronze.
 
 Une erreur passagère (serveur FHIR arrêté, réponse 5xx) interrompt le lot :
@@ -25,6 +25,7 @@ import psycopg
 
 from interop.fhir import ErreurConversion, convertir
 from interop.hl7v2 import ErreurMessageInvalide
+from interop.pseudonymisation import Pseudonymiseur
 
 journal = logging.getLogger("routeur")
 
@@ -60,10 +61,10 @@ class Resultat:
     detail: str | None = None
 
 
-def acheminer(client: httpx.Client, url_fhir: str, brut: str) -> Resultat:
+def acheminer(client: httpx.Client, url_fhir: str, brut: str, pseudonymiseur: Pseudonymiseur) -> Resultat:
     """Convertit un message et l'envoie au serveur FHIR ; lève ErreurPassagere si à reprendre."""
     try:
-        bundle = convertir(brut)
+        bundle = convertir(brut, pseudonymiseur)
     except (ErreurConversion, ErreurMessageInvalide, ValueError) as exc:
         return Resultat("erreur", f"conversion impossible : {exc}")
 
@@ -90,14 +91,16 @@ def _diagnostic(reponse: httpx.Response) -> str:
     return (texte or reponse.text)[:2000]
 
 
-def traiter_un_lot(connexion: psycopg.Connection, client: httpx.Client, url_fhir: str) -> int:
+def traiter_un_lot(
+    connexion: psycopg.Connection, client: httpx.Client, url_fhir: str, pseudonymiseur: Pseudonymiseur
+) -> int:
     """Achemine un lot de messages dans une transaction ; renvoie le nombre de messages traités."""
     traites = 0
     with connexion.transaction():
         lignes = connexion.execute(SELECTION, (TAILLE_LOT,)).fetchall()
         for identifiant, evenement, controle, brut in lignes:
             try:
-                resultat = acheminer(client, url_fhir, brut)
+                resultat = acheminer(client, url_fhir, brut, pseudonymiseur)
             except ErreurPassagere:
                 # Les messages déjà acheminés du lot sont validés ; celui-ci sera repris
                 if traites == 0:
@@ -137,6 +140,9 @@ def attendre_serveur_fhir(client: httpx.Client, url_fhir: str) -> None:
 def principal() -> None:
     """Boucle de routage : traite les lots, et patiente quand la file est vide ou FHIR indisponible."""
     url_fhir = os.environ.get("FHIR_URL", "http://hapi:8080/fhir").rstrip("/")
+    # Sans clé valide, le routeur refuse de démarrer plutôt que d'envoyer des données en clair
+    pseudonymiseur = Pseudonymiseur.depuis_environnement()
+    journal.info("pseudonymisation active (%r)", pseudonymiseur)
     with (
         httpx.Client(timeout=60) as client,
         psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as connexion,
@@ -145,7 +151,7 @@ def principal() -> None:
         pause, cumul = PAUSE_S, 0
         while True:
             try:
-                traites = traiter_un_lot(connexion, client, url_fhir)
+                traites = traiter_un_lot(connexion, client, url_fhir, pseudonymiseur)
                 pause = PAUSE_S
             except ErreurPassagere as exc:
                 journal.warning("%s ; nouvel essai dans %.0f s", exc, pause)

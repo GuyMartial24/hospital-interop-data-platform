@@ -4,7 +4,7 @@
 COMPOSE = docker compose
 EMETTEUR = $(COMPOSE) run --rm -T emetteur
 
-.PHONY: init demo historique admission erreurs logs test qualite arret purge
+.PHONY: init demo historique admission erreurs logs rejeu-fhir test qualite arret purge
 
 init:            ## Crée .env avec des secrets aléatoires (python scripts/initialiser_env.py)
 	python scripts/initialiser_env.py
@@ -24,6 +24,11 @@ erreurs:         ## Montre les acquittements AE et AR sur des messages défectue
 
 logs:            ## Suit les acquittements du récepteur MLLP en direct
 	$(COMPOSE) logs -f mllp-listener
+
+rejeu-fhir:      ## Reconstruit le serveur FHIR à partir de bronze (après changement de règles ou de clé)
+	$(COMPOSE) stop routeur hapi
+	$(COMPOSE) exec -T postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"' < infra/postgres/maintenance/reinitialiser_fhir.sql
+	$(COMPOSE) up -d hapi routeur
 
 test:            ## Tests unitaires et d'intégration
 	python -m pytest -q

@@ -2,6 +2,8 @@
 
 Implémentation : [interop/fhir.py](../interop/fhir.py). Chaque message ADT^A01 ou ADT^A03 devient un Bundle FHIR de type `transaction`. Ce Bundle contient trois ressources, écrites en **mise à jour conditionnelle** sur leur identifiant métier (`PUT Patient?identifier=...`). Rejouer un message réécrit donc les mêmes ressources, sans créer de doublon.
 
+> Ces tables décrivent la correspondance des champs. Avant l'envoi au serveur FHIR, chaque mouvement est **pseudonymisé** : IPP et numéro de séjour remplacés par un HMAC, nom et adresse supprimés, date de naissance réduite au mois. Voir [pseudonymisation.md](pseudonymisation.md).
+
 ## Patient
 
 | HL7 v2 | Contenu | FHIR R4 |

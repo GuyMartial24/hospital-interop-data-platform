@@ -71,6 +71,9 @@ services:
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-interop}
       FHIR_URL: http://hapi:8080/fhir
+      # Clé de pseudonymisation : lue dans .env, jamais écrite dans le code
+      PSEUDO_CLE: ${PSEUDO_CLE:?définir PSEUDO_CLE dans .env (python scripts/initialiser_env.py)}
+      PSEUDO_VERSION: ${PSEUDO_VERSION:-v1}
     depends_on:
       postgres:
         condition: service_healthy
