@@ -35,3 +35,7 @@ models:
 seeds:
   hospital_interop:
     +schema: silver
+
+# Pas de télémétrie dbt : aucune statistique d'usage envoyée à l'extérieur
+flags:
+  send_anonymous_usage_stats: false

@@ -9,6 +9,7 @@ __pycache__/
 entrepot/target/
 entrepot/logs/
 entrepot/dbt_packages/
+entrepot/.user.yml
 logs/
 
 # Secrets et configuration locale
