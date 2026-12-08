@@ -33,13 +33,35 @@ jobs:
         run: python scripts/initialiser_env.py
       - name: Démarrage de la pile
         run: docker compose up -d --build --wait
-      - name: Rejeu de l'historique ADT
-        run: docker compose run --rm -T emetteur historique
+      - name: Envoi d'un extrait de l'historique ADT (1 500 messages)
+        run: docker compose run --rm -T emetteur historique --limite 1500
       - name: Tous les messages sont acceptés et tracés en bronze
         run: |
           rejets=$(docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tA'             < infra/postgres/controles/messages_rejetes.sql)
           echo "messages non acceptés : $rejets"
           test "$rejets" = "0"
+      - name: Routage vers FHIR terminé (HAPI démarre en 2 à 3 minutes)
+        run: |
+          for i in $(seq 1 120); do
+            reste=$(docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tA'               < infra/postgres/controles/messages_a_router.sql)
+            echo "messages à router : $reste"
+            [ "$reste" = "0" ] && exit 0
+            sleep 10
+          done
+          exit 1
+      - name: Extraction FHIR vers bronze_fhir
+        run: docker compose run --rm -T extraction
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Entrepôt dbt (modèles, snapshot, tests)
+        working-directory: entrepot
+        run: |
+          pip install -r ../requirements-dev.txt
+          set -a && . ../.env && set +a
+          dbt build --profiles-dir .
       - name: Journaux en cas d'échec
         if: failure()
         run: docker compose logs

@@ -2,7 +2,7 @@
 
 Plateforme d'interopérabilité hospitalière de bout en bout : messages HL7 v2 (MLLP/ACK) → FHIR R4 → pseudonymisation RGPD → entrepôt OMOP CDM (dbt) → orchestration Airflow → tableaux de bord. 100 % données synthétiques (Synthea), lancement en une commande avec Docker Compose.
 
-> Projet en construction. Étapes 1 (réception HL7 v2), 2 (conversion FHIR R4) et 3 (pseudonymisation) terminées.
+> Projet en construction. Étapes 1 à 4 terminées : réception HL7 v2, conversion FHIR R4, pseudonymisation, entrepôt dbt.
 
 ## Architecture cible
 
@@ -13,7 +13,8 @@ flowchart LR
     L --> B[("Bronze<br/>messages bruts, immuables")]
     B --> R["Routeur<br/>HL7 v2 → FHIR R4<br/>pseudonymisation HMAC"]
     R --> F["Serveur HAPI FHIR"]
-    F --> S[("Silver<br/>OMOP CDM")]
+    F -- "extraction incrémentale" --> BF[("Bronze FHIR<br/>JSON pseudonymisé")]
+    BF --> S[("Silver<br/>OMOP CDM")]
     S --> G[("Gold<br/>modèle en étoile")]
     G --> M["Tableaux de bord<br/>Metabase"]
     A["Airflow"] -. orchestre .-> R & S & G
@@ -24,7 +25,7 @@ flowchart LR
 | 1 | Réception HL7 v2 sur MLLP, acquittements, traçabilité en bronze | fait |
 | 2 | Conversion HL7 v2 → FHIR R4 (Patient, Encounter, Location) vers HAPI FHIR | fait |
 | 3 | Pseudonymisation HMAC-SHA256, clé hors du code | fait |
-| 4 | Entrepôt dbt en médaillon : OMOP CDM (silver) et étoile (gold), tests | à venir |
+| 4 | Entrepôt dbt en médaillon : OMOP CDM (silver) et étoile (gold), tests | fait |
 | 5 | Orchestration Airflow | à venir |
 | 6 | Tableaux de bord Metabase | à venir |
 
@@ -84,6 +85,24 @@ Les données identifiantes **s'arrêtent à la couche bronze**, c'est-à-dire la
 - **Rotation de clé ou changement de règles.** `make rejeu-fhir` reconstruit le serveur FHIR à partir de bronze, sans rien redemander au logiciel émetteur.
 - **Pseudonymisation, pas anonymisation.** Au sens du RGPD, les données restent personnelles. Risques résiduels (dates exactes, petits effectifs) et réponses possibles en production : [docs/pseudonymisation.md](docs/pseudonymisation.md).
 
+## Étape 4 : entrepôt dbt en médaillon
+
+L'extraction incrémentale ([interop/extraction_fhir.py](interop/extraction_fhir.py)) copie les ressources FHIR dans `bronze_fhir`. Le projet dbt ([entrepot/](entrepot/)) construit ensuite deux modèles, chacun adapté à son usage :
+
+| Couche | Modèle | Usage |
+|---|---|---|
+| **Silver** | **OMOP CDM 5.4** : `person`, `visit_occurrence`, `care_site`, `death` | interopérabilité et recherche, standard des entrepôts de données de santé |
+| **Gold** | **étoile** : `fct_sejours`, `fct_occupation_lits_jour`, `dim_patient`, `dim_service`, `dim_date`, `dim_mode_entree`, `dim_mode_sortie` | pilotage : DMS, taux d'occupation, flux par pôle |
+
+> OMOP pour l'interopérabilité et la recherche, l'étoile pour le pilotage. Ce sont deux besoins, donc deux modèles, alimentés par la même chaîne tracée.
+
+- **Séparation des zones par la base.** dbt tourne avec un rôle `entrepot` qui n'a aucun droit sur les messages HL7 identifiants. Toute tentative d'y accéder reçoit `permission denied for schema bronze`.
+- **Historisation SCD2.** `dim_service` est historisée grâce à un snapshot dbt. Après une réorganisation des pôles, chaque séjour reste rattaché au pôle en vigueur à sa date.
+- **91 tests dbt.** Ils vérifient les clés, l'intégrité entre couches, les concepts OMOP, la conformité RGPD (aucun nom ni adresse, étiquette `PSEUDED` sur chaque patient) et la cohérence métier (dates, durées, complétude).
+- **Heure locale.** Les indicateurs journaliers sont calculés en heure de l'établissement (Europe/Paris).
+
+Détail des modèles, schéma en étoile et limites : [docs/entrepot.md](docs/entrepot.md).
+
 ## Démarrage
 
 Prérequis : Docker et Python 3.12.
@@ -95,6 +114,8 @@ docker compose run --rm emetteur historique  # rejoue 12 mois de séjours (A01 e
 docker compose run --rm emetteur erreurs     # montre les acquittements AE et AR
 docker compose run --rm emetteur admission --nombre 3   # admissions en direct
 docker compose logs -f mllp-listener       # suivre les ACK en direct
+docker compose run --rm extraction         # FHIR -> bronze_fhir, une fois le routage terminé
+cd entrepot && set -a && . ../.env && set +a && dbt build --profiles-dir .   # entrepôt et tests
 ```
 
 Sous Linux ou macOS, le `Makefile` propose les mêmes commandes (`make demo`, `make admission`, `make erreurs`, `make logs`).
@@ -124,7 +145,10 @@ Les patients et séjours viennent de [Synthea](https://github.com/synthetichealt
 | [interop/fhir.py](interop/fhir.py) | conversion d'un message ADT en Bundle FHIR R4 |
 | [interop/pseudonymisation.py](interop/pseudonymisation.py) | pseudonymes HMAC-SHA256, suppression des données identifiantes |
 | [interop/routeur.py](interop/routeur.py) | acheminement de bronze vers le serveur FHIR, reprise sur erreur |
-| [infra/postgres/init/](infra/postgres/init/) | schéma bronze, base du serveur FHIR |
+| [interop/extraction_fhir.py](interop/extraction_fhir.py) | extraction incrémentale FHIR vers bronze_fhir |
+| [entrepot/](entrepot/) | projet dbt : staging, OMOP (silver), étoile (gold), snapshot, tests |
+| [infra/postgres/init/](infra/postgres/init/) | schéma bronze, base du serveur FHIR, rôle entrepot |
 | [docs/mapping_hl7v2_fhir.md](docs/mapping_hl7v2_fhir.md) | correspondance HL7 v2 vers FHIR |
 | [docs/pseudonymisation.md](docs/pseudonymisation.md) | règles de pseudonymisation, gestion de la clé, limites RGPD |
+| [docs/entrepot.md](docs/entrepot.md) | couches du médaillon, OMOP, modèle en étoile, tests |
 | [tests/](tests/) | tests unitaires et tests du récepteur sur un vrai socket |

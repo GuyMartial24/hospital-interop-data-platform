@@ -1,0 +1,14 @@
+domaine,code_source,concept_id,concept_name
+genre,male,8507,MALE
+genre,female,8532,FEMALE
+genre,other,0,No matching concept
+genre,unknown,0,No matching concept
+visite,IMP,9201,Inpatient Visit
+visite,EMER,9203,Emergency Room Visit
+provenance,E,8870,Emergency Room - Hospital
+provenance,R,8536,Home
+provenance,U,8870,Emergency Room - Hospital
+provenance,L,0,No matching concept
+destination,home,8536,Home
+destination,other-hcf,0,No matching concept
+destination,exp,0,No matching concept

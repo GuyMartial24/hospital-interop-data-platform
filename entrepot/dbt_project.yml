@@ -1,0 +1,37 @@
+# Entrepôt de données de santé en architecture médaillon
+#   bronze_fhir : ressources FHIR brutes (pseudonymisées), alimentées par l'extraction
+#   silver      : modèle OMOP CDM 5.4 (interopérabilité, recherche), précédé du staging
+#   gold        : modèle en étoile pour le pilotage (tableaux de bord)
+name: hospital_interop
+version: "1.0.0"
+config-version: 2
+profile: hospital_interop
+
+model-paths: ["models"]
+# Le référentiel des UF est partagé avec le simulateur : un seul fichier source
+seed-paths: ["seeds", "../data/referentiels"]
+snapshot-paths: ["snapshots"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+target-path: target
+clean-targets: [target, dbt_packages]
+
+vars:
+  # Fuseau de l'établissement : les indicateurs journaliers sont calculés en heure locale
+  fuseau: "Europe/Paris"
+
+models:
+  hospital_interop:
+    staging:
+      +schema: silver
+      +materialized: view
+    silver:
+      +schema: silver
+      +materialized: table
+    gold:
+      +schema: gold
+      +materialized: table
+
+seeds:
+  hospital_interop:
+    +schema: silver

@@ -1,0 +1,59 @@
+version: 2
+
+models:
+  - name: person
+    description: OMOP CDM 5.4 PERSON. Patients pseudonymisés (année et mois de naissance seulement).
+    columns:
+      - name: person_id
+        data_tests: [unique, not_null]
+      - name: gender_concept_id
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [8507, 8532, 0]
+      - name: year_of_birth
+        data_tests: [not_null]
+
+  - name: care_site
+    description: OMOP CDM 5.4 CARE_SITE. Unités fonctionnelles.
+    columns:
+      - name: care_site_id
+        data_tests: [unique, not_null]
+
+  - name: visit_occurrence
+    description: OMOP CDM 5.4 VISIT_OCCURRENCE. Passages aux urgences (9203) et hospitalisations (9201).
+    columns:
+      - name: visit_occurrence_id
+        data_tests: [unique, not_null]
+      - name: person_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id
+      - name: care_site_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('care_site')
+                field: care_site_id
+      - name: visit_concept_id
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [9201, 9203]
+      - name: visit_start_datetime
+        data_tests: [not_null]
+
+  - name: death
+    description: OMOP CDM 5.4 DEATH. Décès survenus pendant un séjour.
+    columns:
+      - name: person_id
+        data_tests:
+          - unique
+          - relationships:
+              arguments:
+                to: ref('person')
+                field: person_id

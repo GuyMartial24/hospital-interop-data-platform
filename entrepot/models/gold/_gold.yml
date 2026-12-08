@@ -1,0 +1,95 @@
+version: 2
+
+models:
+  - name: dim_date
+    description: Calendrier, un jour par ligne.
+    columns:
+      - name: date_key
+        data_tests: [unique, not_null]
+
+  - name: dim_service
+    description: >
+      Unités fonctionnelles et pôles, historisés en SCD2 (une ligne par version).
+      Joindre un fait à la version valide à sa date (valide_du <= date < valide_au).
+    columns:
+      - name: service_key
+        data_tests: [unique, not_null]
+      - name: code_uf
+        data_tests: [not_null]
+
+  - name: dim_patient
+    description: Patients pseudonymisés (sexe, année de naissance). Aucune donnée identifiante.
+    columns:
+      - name: patient_key
+        data_tests: [unique, not_null]
+
+  - name: dim_mode_entree
+    columns:
+      - name: mode_entree_code
+        data_tests: [unique, not_null]
+
+  - name: dim_mode_sortie
+    columns:
+      - name: mode_sortie_code
+        data_tests: [unique, not_null]
+
+  - name: fct_sejours
+    description: Une ligne par séjour, mesures de durée et d'âge, clés vers les dimensions.
+    columns:
+      - name: sejour_key
+        data_tests: [unique, not_null]
+      - name: patient_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_patient')
+                field: patient_key
+      - name: service_key
+        description: Version du service en vigueur à la date d'admission.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_service')
+                field: service_key
+      - name: date_entree_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: mode_entree_code
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_mode_entree')
+                field: mode_entree_code
+      - name: mode_sortie_code
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_mode_sortie')
+                field: mode_sortie_code
+      - name: type_sejour
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [Urgences, Hospitalisation]
+      - name: age_admission
+        data_tests: [not_null]
+
+  - name: fct_occupation_lits_jour
+    description: Une ligne par jour et par service. Admissions, sorties, patients présents à minuit, taux d'occupation.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "date_key || '-' || service_key"
+    columns:
+      - name: date_key
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key

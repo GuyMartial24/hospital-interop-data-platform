@@ -1,0 +1,30 @@
+version: 2
+
+seeds:
+  - name: correspondances_omop
+    description: >
+      Correspondance des codes sources (FHIR, tables HL7) vers les concepts standards
+      OMOP (vocabulaires Athena). 0 signifie « pas de concept standard » : le code
+      source reste conservé dans les colonnes *_source_value. En production, cette
+      table serait remplacée par le chargement complet des vocabulaires Athena.
+    columns:
+      - name: domaine
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [genre, visite, provenance, destination]
+      - name: concept_id
+        data_tests: [not_null]
+
+  - name: unites_fonctionnelles
+    description: >
+      Référentiel des unités fonctionnelles (UF) et de leur pôle, avec le nombre de
+      lits. Historisé par le snapshot snap_unites_fonctionnelles (SCD2).
+    config:
+      column_types:
+        code_uf: text
+    columns:
+      - name: code_uf
+        data_tests: [unique, not_null]
+      - name: lits
+        data_tests: [not_null]

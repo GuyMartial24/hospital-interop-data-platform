@@ -5,6 +5,12 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
+# Artefacts dbt
+entrepot/target/
+entrepot/logs/
+entrepot/dbt_packages/
+logs/
+
 # Secrets et configuration locale
 .env
 .env.*

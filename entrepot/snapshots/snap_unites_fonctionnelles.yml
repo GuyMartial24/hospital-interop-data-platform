@@ -1,0 +1,12 @@
+# Historisation (SCD de type 2) du référentiel des UF : chaque changement de pôle,
+# de libellé ou de capacité crée une nouvelle version datée, sans écraser l'ancienne.
+# Ainsi, un séjour de mars reste rattaché au pôle de mars après une réorganisation.
+snapshots:
+  - name: snap_unites_fonctionnelles
+    relation: ref('unites_fonctionnelles')
+    config:
+      schema: snapshots
+      unique_key: code_uf
+      strategy: check
+      check_cols: all
+      hard_deletes: invalidate

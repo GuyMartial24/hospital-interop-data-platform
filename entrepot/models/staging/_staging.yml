@@ -1,0 +1,74 @@
+version: 2
+
+models:
+  - name: stg_fhir__patients
+    description: Patients pseudonymisés extraits des ressources FHIR Patient.
+    columns:
+      - name: patient_fhir_id
+        data_tests: [unique, not_null]
+      - name: patient_pseudo
+        description: Pseudonyme HMAC-SHA256 de l'IPP (32 caractères hexadécimaux).
+        data_tests: [unique, not_null]
+      - name: sexe_fhir
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [male, female, other, unknown]
+      - name: est_pseudonymise
+        description: Toute ressource Patient doit porter l'étiquette PSEUDED.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [true]
+      - name: contient_identite
+        description: Aucun nom ni ligne d'adresse ne doit atteindre l'entrepôt.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [false]
+
+  - name: stg_fhir__unites
+    columns:
+      - name: location_fhir_id
+        data_tests: [unique, not_null]
+      - name: code_uf
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('unites_fonctionnelles')
+                field: code_uf
+
+  - name: stg_fhir__sejours
+    description: Séjours (urgences et hospitalisations) extraits des ressources FHIR Encounter.
+    columns:
+      - name: sejour_fhir_id
+        data_tests: [unique, not_null]
+      - name: sejour_pseudo
+        data_tests: [unique, not_null]
+      - name: patient_fhir_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_fhir__patients')
+                field: patient_fhir_id
+      - name: location_fhir_id
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('stg_fhir__unites')
+                field: location_fhir_id
+      - name: statut
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [in-progress, finished]
+      - name: classe_code
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [IMP, EMER]
+      - name: debut
+        data_tests: [not_null]

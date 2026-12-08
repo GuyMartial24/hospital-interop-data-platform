@@ -1,0 +1,14 @@
+# Connexion de dbt avec le rôle « entrepot », sans accès à la zone HL7 identifiante.
+# Les valeurs viennent de l'environnement (.env) : aucun secret dans ce fichier.
+hospital_interop:
+  target: defaut
+  outputs:
+    defaut:
+      type: postgres
+      host: "{{ env_var('DBT_HOST', '127.0.0.1') }}"
+      port: "{{ env_var('DBT_PORT', env_var('PG_PORT', '5440')) | int }}"
+      user: entrepot
+      password: "{{ env_var('ENTREPOT_PASSWORD') }}"
+      dbname: "{{ env_var('POSTGRES_DB', 'interop') }}"
+      schema: silver
+      threads: 4

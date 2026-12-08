@@ -16,6 +16,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?définir POSTGRES_USER dans .env}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?définir POSTGRES_PASSWORD dans .env}
       POSTGRES_DB: ${POSTGRES_DB:-interop}
+      # Mot de passe du rôle entrepot, créé par infra/postgres/init/20_entrepot.sh
+      ENTREPOT_PASSWORD: ${ENTREPOT_PASSWORD:?définir ENTREPOT_PASSWORD dans .env}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -79,6 +81,20 @@ services:
         condition: service_healthy
       hapi:
         condition: service_started
+
+  # Extraction incrémentale FHIR -> bronze_fhir, avec le rôle entrepot (lancée par Airflow)
+  #   docker compose run --rm extraction
+  extraction:
+    <<: *python
+    restart: "no"
+    profiles: ["outils"]
+    command: ["python", "-m", "interop.extraction_fhir"]
+    environment:
+      FHIR_URL: http://hapi:8080/fhir
+      ENTREPOT_DATABASE_URL: postgresql://entrepot:${ENTREPOT_PASSWORD}@postgres:5432/${POSTGRES_DB:-interop}
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   # Simulateur du logiciel de gestion administrative des patients, lancé à la demande :
   #   docker compose run --rm emetteur historique

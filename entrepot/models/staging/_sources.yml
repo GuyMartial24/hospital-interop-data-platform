@@ -1,0 +1,20 @@
+version: 2
+
+sources:
+  - name: bronze_fhir
+    description: >
+      Couche bronze de l'entrepôt : ressources FHIR R4 copiées telles quelles depuis le
+      serveur HAPI par interop/extraction_fhir.py. Déjà pseudonymisées en amont.
+    schema: bronze_fhir
+    tables:
+      - name: ressources
+        description: Une ligne par ressource FHIR, dans sa version la plus récente.
+        columns:
+          - name: type_ressource
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: [Patient, Location, Encounter]
+          - name: contenu
+            description: Ressource FHIR complète (jsonb).
+            data_tests: [not_null]
