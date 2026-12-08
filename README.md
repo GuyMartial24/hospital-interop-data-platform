@@ -139,7 +139,7 @@ Le tableau de bord « Pilotage hospitalier : activité et lits » répond aux qu
 - **Metabase ne voit que la couche gold.** Il se connecte avec le rôle PostgreSQL `lecture`, limité au schéma gold, déjà pseudonymisé et contrôlé par les tests dbt. Le rôle est en lecture seule par construction (`default_transaction_read_only`) et ses requêtes sont coupées au bout de 30 secondes. Le même rôle servira aux requêtes générées par IA : une requête mal formée ou malveillante ne peut ni écrire, ni lire les couches identifiantes. La CI vérifie ces refus.
 - **Metabot, testé puis écarté.** L'assistant IA de Metabase (édition open source depuis la v60) demande une clé de fournisseur d'IA. Avec Groq, branché comme fournisseur compatible OpenAI, la connexion fonctionne. Mais la première requête de Metabot pèse 9 400 tokens (instructions et description des outils), au-delà des 8 000 tokens par minute de l'offre gratuite. D'où l'étape 7 : un assistant dont on maîtrise le prompt, environ 2 000 tokens. Metabot reste activable avec une clé Anthropic (`METABOT_ANTHROPIC_API_KEY`).
 
-Interface : http://localhost:3000, compte `METABASE_ADMIN_EMAIL` et mot de passe `METABASE_ADMIN_PASSWORD` dans `.env`. Ajouter `#refresh=60` à l'adresse du tableau de bord pour qu'il se rafraîchisse chaque minute pendant une démonstration.
+Interface : http://localhost:3000, qui ouvre directement le tableau de bord (page d'accueil de Metabase). Compte `METABASE_ADMIN_EMAIL` et mot de passe `METABASE_ADMIN_PASSWORD` dans `.env`. Ajouter `#refresh=60` à l'adresse du tableau de bord pour qu'il se rafraîchisse chaque minute pendant une démonstration.
 
 **Démonstration en direct**, de l'admission au tableau de bord :
 

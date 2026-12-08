@@ -300,8 +300,15 @@ class Metabase:
             }
             for rang, (question, identifiant_carte) in enumerate(cartes)
         ]
-        self.appel("PUT", f"/api/dashboard/{identifiant}", json={"dashcards": dispositions})
+        # Épinglé en tête de la collection, pour qu'il passe avant les questions isolées
+        corps = {"dashcards": dispositions, "collection_position": 1}
+        self.appel("PUT", f"/api/dashboard/{identifiant}", json=corps)
         return identifiant
+
+    def page_accueil(self, tableau: int) -> None:
+        """Fait du tableau de bord la page d'accueil de Metabase (au lieu de l'accueil générique)."""
+        self.appel("PUT", "/api/setting/custom-homepage", json={"value": True})
+        self.appel("PUT", "/api/setting/custom-homepage-dashboard", json={"value": tableau})
 
 
 def main() -> int:
@@ -334,6 +341,7 @@ def main() -> int:
     cartes = [(q, metabase.question(q, base, collection, existantes)) for q in QUESTIONS]
     tableau = metabase.tableau_de_bord(collection, cartes)
     metabase.archiver_obsoletes(existantes)
+    metabase.page_accueil(tableau)
 
     journal.info("%s questions à jour ; tableau de bord : /dashboard/%s", len(cartes), tableau)
     return 0
