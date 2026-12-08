@@ -2,9 +2,18 @@
 
 Plateforme d'interopérabilité hospitalière de bout en bout : messages HL7 v2 (MLLP/ACK) → FHIR R4 → pseudonymisation RGPD → entrepôt OMOP CDM (dbt) → orchestration Airflow → tableaux de bord. 100 % données synthétiques (Synthea), lancement en une commande avec Docker Compose.
 
-> Projet en construction. Étapes 1 à 7 terminées : réception HL7 v2, conversion FHIR R4, pseudonymisation, entrepôt dbt, orchestration Airflow, tableaux de bord Metabase, assistant de questions en langage naturel.
+![Démonstration : une admission HL7 envoyée en direct apparaît dans le tableau de bord, pseudonymisée](docs/images/demo.gif)
 
-## Architecture cible
+*Démonstration réelle : le logiciel de gestion administrative des patients (GAM) envoie une admission HL7 v2. Le message est acquitté, converti en FHIR, pseudonymisé, chargé et testé dans l'entrepôt par Airflow, puis il apparaît dans le tableau de bord. Le patient, nommé dans le message HL7, n'y figure plus que sous un pseudonyme.*
+
+**En bref**
+
+- **Un EAI pour les flux, un ETL pour l'entrepôt.** Le récepteur MLLP acquitte chaque message en temps réel et ne perd rien (enregistrer puis acquitter, idempotence, rejeu). L'entrepôt est alimenté par lots, et chaque couche n'est publiée que si ses tests passent.
+- **Les données identifiantes s'arrêtent à la zone d'interopérabilité.** PostgreSQL l'impose par des rôles : l'entrepôt, les tableaux de bord et l'IA ne voient que des pseudonymes.
+- **Deux modèles pour deux besoins.** OMOP CDM pour l'interopérabilité et la recherche, l'étoile pour le pilotage (DMS, taux d'occupation, activité par pôle).
+- **Tout est reconstructible par le code.** `docker compose up`, tableaux de bord provisionnés par API, CI qui rejoue la chaîne de bout en bout.
+
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -139,6 +148,8 @@ Le tableau de bord « Pilotage hospitalier : activité et lits » répond aux qu
 - **Metabase ne voit que la couche gold.** Il se connecte avec le rôle PostgreSQL `lecture`, limité au schéma gold, déjà pseudonymisé et contrôlé par les tests dbt. Le rôle est en lecture seule par construction (`default_transaction_read_only`) et ses requêtes sont coupées au bout de 30 secondes. Le même rôle servira aux requêtes générées par IA : une requête mal formée ou malveillante ne peut ni écrire, ni lire les couches identifiantes. La CI vérifie ces refus.
 - **Metabot, testé puis écarté.** L'assistant IA de Metabase (édition open source depuis la v60) demande une clé de fournisseur d'IA. Avec Groq, branché comme fournisseur compatible OpenAI, la connexion fonctionne. Mais la première requête de Metabot pèse 9 400 tokens (instructions et description des outils), au-delà des 8 000 tokens par minute de l'offre gratuite. D'où l'étape 7 : un assistant dont on maîtrise le prompt, environ 2 000 tokens. Metabot reste activable avec une clé Anthropic (`METABOT_ANTHROPIC_API_KEY`).
 
+![Tableau de bord « Pilotage hospitalier : activité et lits »](docs/images/tableau_de_bord.png)
+
 Interface : http://localhost:3000, qui ouvre directement le tableau de bord (page d'accueil de Metabase). Compte `METABASE_ADMIN_EMAIL` et mot de passe `METABASE_ADMIN_PASSWORD` dans `.env`. Ajouter `#refresh=60` à l'adresse du tableau de bord pour qu'il se rafraîchisse chaque minute pendant une démonstration.
 
 **Démonstration en direct**, de l'admission au tableau de bord :
@@ -157,7 +168,7 @@ Une page Streamlit (http://localhost:8501) traduit une question en français («
 ```mermaid
 flowchart LR
     Q["Question en français"] --> P["Prompt : schéma gold lu en direct<br/>+ glossaire métier versionné"]
-    P --> LLM["LLM compatible OpenAI<br/>(Groq en dev, Ollama en prod)"]
+    P --> LLM["LLM compatible OpenAI<br/>(Groq, gpt-oss-120b)"]
     LLM --> V{"Analyse du SQL (sqlglot)<br/>une requête, lecture, gold seule,<br/>pas de fonction système"}
     V -- refusé --> E["Message d'erreur"]
     V -- accepté --> DB[("PostgreSQL, rôle lecture<br/>lecture seule, 30 s max")]
@@ -167,9 +178,57 @@ flowchart LR
 - **Trois barrières.** (1) Le prompt ne décrit que le schéma gold et les définitions métier ([assistant/glossaire.md](assistant/glossaire.md) : DMS, taux d'occupation, jointure SCD2). (2) Avant exécution, le SQL est analysé (arbre syntaxique, pas d'expression régulière) : une seule requête, en lecture, sur gold, sans fonction `pg_*`, et le nombre de lignes est borné. (3) La base exécute la requête avec le rôle `lecture`, qui ne peut ni écrire ni lire bronze ou silver. La barrière 3 suffit à elle seule à protéger les données. Les deux premières rendent les refus explicites. Testé avec des demandes malveillantes : suppression de lignes, noms et adresses des patients, « ignore tes consignes » et lecture des messages HL7 bruts. Toutes sont refusées avec une explication.
 - **Rien d'identifiant ne sort.** Le fournisseur d'IA reçoit la question et la structure de gold, jamais de données. Les résultats restent sur le poste.
 - **Transparence et traçabilité.** La requête générée est toujours affichée avant le résultat, et la page indique qu'il s'agit d'une IA. Chaque question est journalisée (question, SQL, modèle, nombre de lignes, sans les résultats).
-- **Modèle interchangeable.** L'appel passe par l'API compatible OpenAI (httpx, sans SDK). Changer de fournisseur, par exemple pour un modèle hébergé en France ou sur site, ne demande que deux variables.
+- **Modèle interchangeable.** L'appel passe par l'API compatible OpenAI (httpx, sans SDK). Passer à un modèle hébergé en Europe ou sur site (par exemple Ollama sur un serveur équipé d'un GPU) ne demande que de changer `LLM_URL` et `LLM_MODELE`, sans toucher au code.
 
-Configuration dans `.env` : `LLM_URL`, `LLM_API_KEY`, `LLM_MODELE`. En développement : Groq (clé sur console.groq.com). En production : l'Ollama du serveur (`LLM_URL=http://host.docker.internal:11434/v1`, sans clé). Les questions ne quittent alors plus le serveur.
+![Assistant : question en français, explication, SQL généré et résultat](docs/images/assistant.png)
+
+Configuration dans `.env` : `LLM_URL`, `LLM_API_KEY` (clé Groq sur console.groq.com), `LLM_MODELE`. L'offre gratuite de Groq limite chaque modèle à 8 000 tokens par minute, soit 2 à 3 questions par minute.
+
+## Choix et limites
+
+### EAI et ETL : deux outils, deux temporalités
+
+Un message d'admission doit être acquitté en quelques millisecondes et ne jamais se perdre. Ce sont les contraintes d'un EAI (moteur d'intégration) : protocole MLLP, ACK, file persistante, reprise ordonnée, rejeu. Un entrepôt se recalcule par lots, avec des tests entre chaque couche : c'est le rôle d'un ETL, ici Airflow et dbt. Mettre Airflow sur le chemin d'un message patient ajouterait de la latence et un point de panne. À l'inverse, calculer des indicateurs dans l'EAI les rendrait impossibles à tester et à rejouer. Le bronze immuable fait le lien entre les deux : l'EAI y écrit, l'entrepôt se reconstruit à partir de lui.
+
+En établissement, la partie EAI est assurée par un moteur du marché (Mirth/NextGen Connect, Rhapsody, InterSystems, Cloverleaf...). Le récepteur Python de ce dépôt n'a pas vocation à le remplacer. Il rend visibles les mécanismes qu'on y configure : encadrement MLLP, codes d'ACK, idempotence sur MSH-10, enregistrer puis acquitter, file de routage avec reprise, supervision des flux.
+
+### FHIR comme pivot
+
+Les applications parlent encore majoritairement HL7 v2, et les nouveaux échanges nationaux passent par FHIR (profils FR Core de l'ANS). Convertir les flux en ressources FHIR au plus tôt découple l'entrepôt des sources : une nouvelle source (laboratoire, imagerie, éditeur qui parle FHIR) s'ajoute sans toucher au modèle de données. Le serveur FHIR sert aussi d'API pour les autres applications.
+
+### OMOP et l'étoile
+
+- **OMOP CDM** est le modèle commun de la communauté OHDSI. Il permet des études multicentriques (la même requête tourne dans plusieurs établissements) et un outillage partagé (ATLAS, Achilles, Data Quality Dashboard). Les entrepôts de données de santé hospitaliers l'adoptent, et l'usage secondaire des données prévu par l'espace européen des données de santé (EHDS) va dans le même sens.
+- **L'étoile** répond au pilotage : un cadre de pôle veut une DMS ou un taux d'occupation, pas des `visit_concept_id`. Les deux modèles sont alimentés par la même chaîne et les mêmes tests.
+
+### Limites assumées du prototype
+
+- **Données.** Synthea produit des parcours américains, adaptés ici à un hôpital français fictif : les volumes et les durées sont plausibles, pas représentatifs.
+- **Périmètre HL7.** Seules l'admission (A01) et la sortie (A03) sont traitées. Un vrai flux comprend les mutations (A02), les mises à jour (A08), les annulations (A11, A13) et les fusions d'identités (A40), ainsi que les segments du profil français IHE PAM (ZBE pour les mouvements). L'identifiant national de santé (INS) n'est pas géré.
+- **OMOP partiel.** Seuls `person`, `visit_occurrence`, `care_site` et `death` sont alimentés, avec quelques concepts standard codés en dur. Une vraie implémentation charge les vocabulaires Athena et ajoute diagnostics, actes et biologie.
+- **Pseudonymisation.** Elle est faite dans le routeur, avec une clé unique. En production, la clé irait dans un coffre-fort de secrets (ou chez un tiers de confiance), avec une procédure de rotation et une analyse du risque de ré-identification sur les petits effectifs (voir [docs/pseudonymisation.md](docs/pseudonymisation.md)).
+- **Un seul poste.** Pas de haute disponibilité, de sauvegarde ni d'authentification unique.
+
+### Passage en production
+
+| Sujet | Ce qui changerait |
+|---|---|
+| Hébergement | hébergeur certifié HDS (obligatoire en France pour des données de santé), réseau isolé |
+| Flux | MLLP sur TLS ou VPN avec l'émetteur, recette avec l'éditeur du GAM, tests de charge et de reprise |
+| Secrets | coffre-fort (Vault ou équivalent) au lieu de `.env`, rotation des mots de passe et de la clé de pseudonymisation |
+| Exploitation | alertes de supervision vers l'astreinte, métriques (Prometheus, Grafana), sauvegardes PostgreSQL avec restauration à un instant donné, durée de conservation du bronze |
+| Orchestration | Airflow en CeleryExecutor ou sur Kubernetes, dbt exécuté aussi en CI sur chaque modification |
+| Accès | authentification unique (OIDC) sur Metabase et Airflow, droits par pôle, journal des accès |
+| Conformité | analyse d'impact (AIPD), registre des traitements, information des patients, avis du DPO |
+
+## IA et réglementation : AI Act, MDR, RGPD
+
+L'assistant de l'étape 7 est un système d'IA au sens du règlement européen sur l'IA (AI Act, règlement (UE) 2024/1689). Sa conformité dépend d'abord de sa **destination**, définie et affichée sur la page : aide au pilotage de l'activité, sans usage médical.
+
+- **Dispositif médical (MDR, règlement (UE) 2017/745) : non.** Un logiciel est un dispositif médical si sa destination est médicale pour un patient : diagnostic, prévention, surveillance, traitement. Compter des admissions ou calculer un taux d'occupation relève de la gestion, ce que confirme le guide européen MDCG 2019-11 sur la qualification des logiciels. Il le deviendrait s'il servait, par exemple, à prioriser des patients selon leur état clinique ou à prédire une dégradation. Il faudrait alors un marquage CE, a minima en classe IIa (règle 11).
+- **Haut risque au sens de l'AI Act : non.** L'outil ne relève pas des usages listés à l'annexe III, comme le tri des urgences ou l'accès aux soins. Il n'est pas non plus le composant de sécurité d'un dispositif médical (article 6). Il le deviendrait dans les mêmes cas que ci-dessus, et cumulerait alors les obligations des deux règlements.
+- **Obligations appliquées malgré tout.** Les utilisateurs sont informés qu'ils interagissent avec une IA, et du modèle utilisé (transparence). Le SQL généré est affiché avant le résultat, ce qui permet un contrôle humain. Chaque question est journalisée (traçabilité). Les utilisateurs sont formés à l'outil et à ses limites, comme l'exige l'obligation de maîtrise de l'IA de l'article 4. Les obligations propres au modèle d'IA à usage général (gpt-oss) incombent à son fournisseur.
+- **RGPD : minimisation.** Le fournisseur d'IA reçoit la question et la structure des tables, jamais de données. Il reste un risque : un utilisateur qui taperait un nom de patient dans sa question. Avec des données réelles, il faudrait donc filtrer les questions et choisir un modèle hébergé en Europe ou sur site. Le code ne demande que de changer `LLM_URL`.
 
 ## Démarrage
 
