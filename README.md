@@ -6,7 +6,33 @@ Plateforme d'interopérabilité hospitalière de bout en bout : messages HL7 v2 
 
 *Démonstration réelle : le logiciel de gestion administrative des patients (GAM) envoie une admission HL7 v2. Le message est acquitté, converti en FHIR, pseudonymisé, chargé et testé dans l'entrepôt par Airflow, puis il apparaît dans le tableau de bord. Le patient, nommé dans le message HL7, n'y figure plus que sous un pseudonyme.*
 
-**En bref**
+## Contexte et problématique
+
+Un hôpital fait fonctionner des dizaines d'applications : gestion administrative des patients (GAM), dossier patient informatisé, laboratoire, imagerie, pharmacie. Elles échangent depuis trente ans par messages **HL7 v2**, relayés par un moteur d'intégration (EAI). Chaque admission, mutation ou sortie de patient y circule en temps réel.
+
+Ces flux décrivent l'activité de l'établissement minute par minute, mais ils servent rarement au pilotage :
+
+- **Des indicateurs tardifs et fragiles.** Le taux d'occupation des lits ou la durée moyenne de séjour sont souvent calculés le lendemain ou en fin de mois, à partir d'extractions et de tableurs. Leurs définitions varient d'un service à l'autre, alors que la tension sur les lits se gère à l'heure.
+- **Des flux critiques peu observés.** Un message rejeté ou bloqué se découvre souvent quand un service signale une incohérence, par exemple un patient absent d'une liste.
+- **Des données sensibles.** Les messages contiennent l'identité des patients. Les exploiter suppose de respecter le RGPD et l'hébergement de données de santé (HDS), sans ouvrir l'accès aux données identifiantes.
+- **De nouvelles attentes.** Entrepôts de données de santé et recherche multicentrique (modèle OMOP, espace européen des données de santé), questions en langage naturel par l'IA générative : chacune ajoute des exigences de qualité, de traçabilité et de conformité.
+
+**Problématique.** Comment exploiter en quasi temps réel les flux d'interopérabilité existants pour le pilotage et la recherche, sans fragiliser les échanges qui servent au soin, et en garantissant la protection des données des patients ?
+
+## Bénéfices de la solution
+
+| Pour | Bénéfice |
+|---|---|
+| Direction, cadres de pôle | occupation des lits, admissions et DMS mises à jour toutes les 10 minutes, avec des définitions écrites une fois et testées |
+| Équipe d'interopérabilité | chaque message tracé, acquitté, rejouable ; supervision automatique des retards, rejets et erreurs de conversion |
+| DPO, RSSI | données identifiantes confinées à une zone, séparation imposée par les droits de la base et non par convention, pseudonymisation par clé secrète |
+| Recherche | données au standard OMOP CDM, réutilisables avec les outils de la communauté OHDSI |
+| Équipe données | chaîne entièrement décrite en code, testée (91 tests dbt, 70 tests Python), reconstructible en une commande et vérifiée en CI |
+| Utilisateurs sans SQL | questions en français, avec la requête affichée pour vérification et des garde-fous qui empêchent tout accès hors du périmètre autorisé |
+
+Il s'agit d'un prototype sur données synthétiques. Ses limites et ce qu'il faudrait pour un passage en production sont détaillés dans [Choix et limites](#choix-et-limites).
+
+## La solution en bref
 
 - **Un EAI pour les flux, un ETL pour l'entrepôt.** Le récepteur MLLP acquitte chaque message en temps réel et ne perd rien (enregistrer puis acquitter, idempotence, rejeu). L'entrepôt est alimenté par lots, et chaque couche n'est publiée que si ses tests passent.
 - **Les données identifiantes s'arrêtent à la zone d'interopérabilité.** PostgreSQL l'impose par des rôles : l'entrepôt, les tableaux de bord et l'IA ne voient que des pseudonymes.
@@ -93,7 +119,7 @@ Les données identifiantes **s'arrêtent à la couche bronze**, c'est-à-dire la
 - **Clé hors du code.** La clé est lue dans `.env`, généré aléatoirement par `scripts/initialiser_env.py`. Sans clé valide (au moins 32 octets), le routeur refuse de démarrer : aucun chemin du code n'envoie de données en clair à FHIR.
 - **HMAC plutôt qu'un hachage simple.** Un IPP a peu de valeurs possibles : son simple SHA-256 se retrouverait par essai exhaustif. Le HMAC l'empêche sans la clé.
 - **Traçabilité.** Les ressources portent l'étiquette FHIR `PSEUDED`, et la version de la clé figure dans le système d'identifiant.
-- **Rotation de clé ou changement de règles.** `make rejeu-fhir` reconstruit le serveur FHIR à partir de bronze, sans rien redemander au logiciel émetteur.
+- **Rotation de clé ou changement de règles.** `make rejeu-fhir` reconstruit le serveur FHIR à partir de bronze, sans rien redemander au logiciel émetteur. La copie FHIR de l'entrepôt est purgée au passage, et Airflow la recharge entièrement.
 - **Pseudonymisation, pas anonymisation.** Au sens du RGPD, les données restent personnelles. Risques résiduels (dates exactes, petits effectifs) et réponses possibles en production : [docs/pseudonymisation.md](docs/pseudonymisation.md).
 
 ## Étape 4 : entrepôt dbt en médaillon

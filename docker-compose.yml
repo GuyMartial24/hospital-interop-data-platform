@@ -106,6 +106,8 @@ services:
       SPRING_DATASOURCE_DRIVERCLASSNAME: org.postgresql.Driver
       SPRING_JPA_PROPERTIES_HIBERNATE_DIALECT: ca.uhn.fhir.jpa.model.dialect.HapiFhirPostgresDialect
       HAPI_FHIR_FHIR_VERSION: R4
+      # Conserve meta.source (lien vers le message HL7 d'origine en bronze) : HAPI l'ignore par défaut
+      HAPI_FHIR_STORE_META_SOURCE_INFORMATION: SOURCE_URI
       JAVA_TOOL_OPTIONS: -Xmx1g
     ports:
       - "127.0.0.1:${FHIR_PORT:-8090}:8080"
