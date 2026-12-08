@@ -62,6 +62,10 @@ jobs:
           pip install -r ../requirements-dev.txt
           set -a && . ../.env && set +a
           dbt build --profiles-dir .
+      - name: DAG Airflow importés sans erreur
+        run: |
+          docker compose exec -T airflow airflow dags list-import-errors --output plain | tee erreurs.txt
+          ! grep -q "\.py" erreurs.txt
       - name: Journaux en cas d'échec
         if: failure()
         run: docker compose logs

@@ -1,0 +1,5 @@
+# Environnement « outils » de l'image Airflow, isolé des dépendances d'Airflow :
+# le package interop (extraction FHIR, supervision) et dbt.
+-r /tmp/requirements.txt
+dbt-core==1.12.8
+dbt-postgres==1.11.0

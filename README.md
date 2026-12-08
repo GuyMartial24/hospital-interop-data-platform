@@ -2,7 +2,7 @@
 
 Plateforme d'interopérabilité hospitalière de bout en bout : messages HL7 v2 (MLLP/ACK) → FHIR R4 → pseudonymisation RGPD → entrepôt OMOP CDM (dbt) → orchestration Airflow → tableaux de bord. 100 % données synthétiques (Synthea), lancement en une commande avec Docker Compose.
 
-> Projet en construction. Étapes 1 à 4 terminées : réception HL7 v2, conversion FHIR R4, pseudonymisation, entrepôt dbt.
+> Projet en construction. Étapes 1 à 5 terminées : réception HL7 v2, conversion FHIR R4, pseudonymisation, entrepôt dbt, orchestration Airflow.
 
 ## Architecture cible
 
@@ -26,7 +26,7 @@ flowchart LR
 | 2 | Conversion HL7 v2 → FHIR R4 (Patient, Encounter, Location) vers HAPI FHIR | fait |
 | 3 | Pseudonymisation HMAC-SHA256, clé hors du code | fait |
 | 4 | Entrepôt dbt en médaillon : OMOP CDM (silver) et étoile (gold), tests | fait |
-| 5 | Orchestration Airflow | à venir |
+| 5 | Orchestration Airflow et supervision des flux | fait |
 | 6 | Tableaux de bord Metabase | à venir |
 
 ## Étape 1 : réception des messages HL7 v2
@@ -103,18 +103,39 @@ L'extraction incrémentale ([interop/extraction_fhir.py](interop/extraction_fhir
 
 Détail des modèles, schéma en étoile et limites : [docs/entrepot.md](docs/entrepot.md).
 
+## Étape 5 : orchestration Airflow et supervision des flux
+
+Airflow 3 tourne dans un seul conteneur (mode « standalone ») et porte deux DAG :
+
+| DAG | Fréquence | Rôle |
+|---|---|---|
+| `chaine_entrepot` | toutes les 10 min | serveur FHIR disponible ? puis extraction incrémentale, puis `dbt build` couche par couche : référentiels, snapshot SCD2, staging, OMOP, étoile |
+| `supervision_flux_hl7` | toutes les 5 min | santé des flux : retard de routage, erreurs de conversion, taux de rejet |
+
+- **Une couche n'est publiée que si ses tests passent.** Chaque étape dbt construit puis teste sa couche. Un test en échec arrête la chaîne, et les tableaux de bord ne lisent jamais une couche gold bâtie sur des données non contrôlées.
+- **EAI et ETL, chacun à sa place.** Les messages HL7 circulent au fil de l'eau (récepteur, puis routeur, en quelques secondes) : c'est le rôle d'un EAI. Airflow ne pilote que le chargement par lots de l'entrepôt : c'est le rôle d'un ETL. L'orchestrateur ne se trouve jamais sur le chemin d'un message patient.
+- **La supervision voit les flux, pas les patients.** Le DAG de supervision utilise un rôle PostgreSQL qui lit les métadonnées des messages (horodatage, type, ACK, statut) colonne par colonne, mais jamais leur contenu. `SELECT message_brut` lui renvoie `permission denied`. La tâche passe en rouge si un message attend depuis plus de 15 minutes, si une conversion échoue, ou si le taux de rejet dépasse 5 %. En production, cet échec déclencherait l'alerte d'astreinte.
+- **Environnements séparés.** dbt et le package `interop` tournent dans un environnement Python distinct de celui d'Airflow, pour éviter tout conflit de dépendances. Le code est monté en lecture seule.
+
+Interface : http://localhost:8091, compte `admin`, mot de passe `AIRFLOW_ADMIN_PASSWORD` dans `.env`.
+
 ## Démarrage
 
 Prérequis : Docker et Python 3.12.
 
 ```bash
 python scripts/initialiser_env.py          # crée .env avec des secrets aléatoires
-docker compose up -d --build --wait        # PostgreSQL, récepteur MLLP, HAPI FHIR, routeur
+docker compose up -d --build --wait        # PostgreSQL, récepteur MLLP, HAPI FHIR, routeur, Airflow
 docker compose run --rm emetteur historique  # rejoue 12 mois de séjours (A01 et A03)
 docker compose run --rm emetteur erreurs     # montre les acquittements AE et AR
 docker compose run --rm emetteur admission --nombre 3   # admissions en direct
 docker compose logs -f mllp-listener       # suivre les ACK en direct
-docker compose run --rm extraction         # FHIR -> bronze_fhir, une fois le routage terminé
+```
+
+L'entrepôt est ensuite alimenté par Airflow toutes les 10 minutes. Pour le déclencher sans attendre, utiliser le bouton « Trigger » du DAG `chaine_entrepot`. Lancement manuel, hors Airflow :
+
+```bash
+docker compose run --rm extraction         # FHIR -> bronze_fhir
 cd entrepot && set -a && . ../.env && set +a && dbt build --profiles-dir .   # entrepôt et tests
 ```
 
@@ -146,8 +167,10 @@ Les patients et séjours viennent de [Synthea](https://github.com/synthetichealt
 | [interop/pseudonymisation.py](interop/pseudonymisation.py) | pseudonymes HMAC-SHA256, suppression des données identifiantes |
 | [interop/routeur.py](interop/routeur.py) | acheminement de bronze vers le serveur FHIR, reprise sur erreur |
 | [interop/extraction_fhir.py](interop/extraction_fhir.py) | extraction incrémentale FHIR vers bronze_fhir |
+| [interop/supervision.py](interop/supervision.py) | indicateurs de santé des flux HL7 et seuils d'alerte |
+| [airflow/](airflow/) | image Airflow et DAG (chaîne de l'entrepôt, supervision des flux) |
 | [entrepot/](entrepot/) | projet dbt : staging, OMOP (silver), étoile (gold), snapshot, tests |
-| [infra/postgres/init/](infra/postgres/init/) | schéma bronze, base du serveur FHIR, rôle entrepot |
+| [infra/postgres/init/](infra/postgres/init/) | schéma bronze, bases FHIR et Airflow, rôles entrepot et supervision |
 | [docs/mapping_hl7v2_fhir.md](docs/mapping_hl7v2_fhir.md) | correspondance HL7 v2 vers FHIR |
 | [docs/pseudonymisation.md](docs/pseudonymisation.md) | règles de pseudonymisation, gestion de la clé, limites RGPD |
 | [docs/entrepot.md](docs/entrepot.md) | couches du médaillon, OMOP, modèle en étoile, tests |

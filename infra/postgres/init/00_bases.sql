@@ -3,3 +3,6 @@
 -- hapi : stockage interne du serveur HAPI FHIR (son propre schéma JPA).
 
 CREATE DATABASE hapi;
+
+-- airflow : métadonnées de l'orchestrateur (DAG, exécutions, journaux de tâches)
+CREATE DATABASE airflow;

@@ -11,4 +11,4 @@ hospital_interop:
       password: "{{ env_var('ENTREPOT_PASSWORD') }}"
       dbname: "{{ env_var('POSTGRES_DB', 'interop') }}"
       schema: silver
-      threads: 4
+      threads: "{{ env_var('DBT_THREADS', '4') | int }}"
