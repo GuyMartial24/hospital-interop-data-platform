@@ -219,7 +219,7 @@ services:
       start_period: 90s
     restart: unless-stopped
 
-  # Assistant de questions en langage naturel sur gold (Streamlit + Groq), plan B de Metabot.
+  # Assistant de questions en langage naturel sur gold (Streamlit + LLM), plan B de Metabot.
   # Exécute le SQL généré avec le rôle « lecture » : gold seule, lecture seule, 30 s maximum.
   assistant:
     build:
@@ -228,8 +228,13 @@ services:
     image: hospital-interop/assistant:local
     environment:
       LECTURE_DATABASE_URL: postgresql://lecture:${LECTURE_PASSWORD}@postgres:5432/${POSTGRES_DB:-interop}
-      GROQ_API_KEY: ${GROQ_API_KEY:-}
-      GROQ_MODELE: ${GROQ_MODELE:-openai/gpt-oss-120b}
+      # Toute API compatible OpenAI : Groq (défaut) ou Ollama sur le serveur (voir .env.example)
+      LLM_URL: ${LLM_URL:-https://api.groq.com/openai/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODELE: ${LLM_MODELE:-openai/gpt-oss-120b}
+    extra_hosts:
+      # Permet d'atteindre un Ollama installé directement sur l'hôte : http://host.docker.internal:11434/v1
+      - "host.docker.internal:host-gateway"
     ports:
       - "127.0.0.1:${ASSISTANT_PORT:-8501}:8501"
     depends_on:

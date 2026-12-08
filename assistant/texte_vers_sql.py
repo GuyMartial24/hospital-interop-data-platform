@@ -11,7 +11,8 @@ Trois barrières successives, de la plus souple à la plus stricte :
 La barrière 3 suffit à elle seule à protéger les données ; les deux premières
 rendent les refus explicites et évitent de solliciter la base pour rien.
 
-Le modèle est appelé par l'API compatible OpenAI de Groq (httpx, sans SDK).
+Le modèle est appelé par l'API compatible OpenAI (httpx, sans SDK) : Groq en développement,
+Ollama sur le serveur de production (les données ne quittent alors pas le serveur).
 Chaque question est journalisée (question, SQL, nombre de lignes, modèle), sans
 les résultats : c'est la traçabilité attendue d'un système d'IA (AI Act).
 """
@@ -72,7 +73,7 @@ class ErreurRequeteRefusee(ErreurAssistant):
 
 
 class ErreurFournisseur(ErreurAssistant):
-    """Le fournisseur du modèle (Groq) a refusé ou n'a pas répondu."""
+    """Le fournisseur du modèle (Groq, Ollama...) a refusé ou n'a pas répondu."""
 
 
 @dataclass(frozen=True)
@@ -115,7 +116,7 @@ def demander_sql(client: httpx.Client, modele: str, question: str, schema: str) 
         "messages": construire_messages(question, schema, aujourd_hui),
         "temperature": 0,
         "response_format": {"type": "json_object"},
-        "max_completion_tokens": 2000,
+        "max_tokens": 2000,
     }
     try:
         reponse = client.post("/chat/completions", json=corps)
@@ -190,15 +191,21 @@ def executer(url_base: str, sql: str) -> Resultat:
         raise ErreurAssistant(f"la base a refusé la requête : {exc.diag.message_primary or exc}") from exc
 
 
-def client_groq() -> httpx.Client:
-    """Client HTTP vers l'API compatible OpenAI de Groq, clé lue dans l'environnement."""
-    cle = os.environ.get("GROQ_API_KEY", "")
-    if not cle:
-        raise ErreurAssistant("clé GROQ_API_KEY absente : la renseigner dans .env")
+def client_llm() -> httpx.Client:
+    """Client HTTP vers une API compatible OpenAI (LLM_URL), avec la clé LLM_API_KEY si elle est fournie.
+
+    Groq : LLM_URL=https://api.groq.com/openai/v1 et une clé. Ollama : LLM_URL=http://<hôte>:11434/v1,
+    sans clé. Le délai est long par défaut (LLM_DELAI_S) : un modèle local sur CPU peut mettre
+    plus d'une minute à répondre.
+    """
+    url = os.environ.get("LLM_URL", "https://api.groq.com/openai/v1")
+    cle = os.environ.get("LLM_API_KEY", "")
+    if not cle and "groq.com" in url:
+        raise ErreurAssistant("clé LLM_API_KEY absente : la renseigner dans .env")
     return httpx.Client(
-        base_url=os.environ.get("GROQ_URL", "https://api.groq.com/openai/v1"),
-        headers={"Authorization": f"Bearer {cle}"},
-        timeout=60,
+        base_url=url,
+        headers={"Authorization": f"Bearer {cle}"} if cle else {},
+        timeout=float(os.environ.get("LLM_DELAI_S", "300")),
     )
 
 

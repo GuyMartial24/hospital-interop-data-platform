@@ -10,6 +10,7 @@ from assistant.texte_vers_sql import (
     ErreurAssistant,
     ErreurFournisseur,
     ErreurRequeteRefusee,
+    client_llm,
     construire_messages,
     demander_sql,
     mettre_en_forme,
@@ -113,3 +114,16 @@ def test_sql_mis_en_forme_pour_relecture():
     """Le SQL affiché est indenté sur plusieurs lignes ; un texte illisible est rendu tel quel."""
     assert "\nFROM gold.dim_date" in mettre_en_forme("select annee from gold.dim_date where mois = 1")
     assert mettre_en_forme("SELECT FROM WHERE (") == "SELECT FROM WHERE ("
+
+
+def test_client_llm_groq_exige_une_cle_ollama_non(monkeypatch):
+    """Groq sans clé est refusé avec un message clair ; Ollama local fonctionne sans clé."""
+    monkeypatch.setenv("LLM_URL", "https://api.groq.com/openai/v1")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    with pytest.raises(ErreurAssistant, match="LLM_API_KEY"):
+        client_llm()
+
+    monkeypatch.setenv("LLM_URL", "http://host.docker.internal:11434/v1")
+    with client_llm() as client:
+        assert str(client.base_url) == "http://host.docker.internal:11434/v1/"
+        assert "authorization" not in client.headers

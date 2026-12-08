@@ -29,7 +29,7 @@ flowchart LR
 | 4 | Entrepôt dbt en médaillon : OMOP CDM (silver) et étoile (gold), tests | fait |
 | 5 | Orchestration Airflow et supervision des flux | fait |
 | 6 | Tableaux de bord Metabase, provisionnés par le code | fait |
-| 7 | Assistant de questions en langage naturel sur gold (Streamlit, Groq) | fait |
+| 7 | Assistant de questions en langage naturel sur gold (Streamlit, Groq ou Ollama) | fait |
 
 ## Étape 1 : réception des messages HL7 v2
 
@@ -157,7 +157,7 @@ Une page Streamlit (http://localhost:8501) traduit une question en français («
 ```mermaid
 flowchart LR
     Q["Question en français"] --> P["Prompt : schéma gold lu en direct<br/>+ glossaire métier versionné"]
-    P --> LLM["LLM (Groq, gpt-oss-120b)"]
+    P --> LLM["LLM compatible OpenAI<br/>(Groq en dev, Ollama en prod)"]
     LLM --> V{"Analyse du SQL (sqlglot)<br/>une requête, lecture, gold seule,<br/>pas de fonction système"}
     V -- refusé --> E["Message d'erreur"]
     V -- accepté --> DB[("PostgreSQL, rôle lecture<br/>lecture seule, 30 s max")]
@@ -169,7 +169,7 @@ flowchart LR
 - **Transparence et traçabilité.** La requête générée est toujours affichée avant le résultat, et la page indique qu'il s'agit d'une IA. Chaque question est journalisée (question, SQL, modèle, nombre de lignes, sans les résultats).
 - **Modèle interchangeable.** L'appel passe par l'API compatible OpenAI (httpx, sans SDK). Changer de fournisseur, par exemple pour un modèle hébergé en France ou sur site, ne demande que deux variables.
 
-Clé : `GROQ_API_KEY` dans `.env` (console.groq.com). Sans clé, la page s'ouvre et l'explique.
+Configuration dans `.env` : `LLM_URL`, `LLM_API_KEY`, `LLM_MODELE`. En développement : Groq (clé sur console.groq.com). En production : l'Ollama du serveur (`LLM_URL=http://host.docker.internal:11434/v1`, sans clé). Les questions ne quittent alors plus le serveur.
 
 ## Démarrage
 

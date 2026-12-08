@@ -12,17 +12,20 @@ import logging
 import os
 from datetime import date
 from decimal import Decimal
+from urllib.parse import urlparse
 
 import pandas as pd
 import streamlit as st
 
-from assistant.texte_vers_sql import ErreurAssistant, client_groq, decrire_schema, mettre_en_forme, repondre
+from assistant.texte_vers_sql import ErreurAssistant, client_llm, decrire_schema, mettre_en_forme, repondre
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 URL_BASE = os.environ.get("LECTURE_DATABASE_URL", "")
-MODELE = os.environ.get("GROQ_MODELE", "openai/gpt-oss-120b")
+MODELE = os.environ.get("LLM_MODELE", "openai/gpt-oss-120b")
+# Nom du fournisseur affiché dans l'avertissement (transparence : l'utilisateur sait où part sa question)
+FOURNISSEUR = urlparse(os.environ.get("LLM_URL", "https://api.groq.com/openai/v1")).hostname
 
 EXEMPLES = [
     "Combien de patients sont présents en ce moment, par service ?",
@@ -71,7 +74,7 @@ def main() -> None:
     st.info(
         "Questions en langage naturel sur l'entrepôt (couche gold). Données **100 % synthétiques et "
         "pseudonymisées**. La requête SQL est **générée par une IA** "
-        f"(`{MODELE}` via Groq) : elle est affichée pour être vérifiée avant toute décision. "
+        f"(`{MODELE}`, serveur `{FOURNISSEUR}`) : elle est affichée pour être vérifiée avant toute décision. "
         "Outil d'aide au pilotage, sans usage médical."
     )
 
@@ -86,7 +89,7 @@ def main() -> None:
         return
 
     try:
-        with st.spinner("Génération et exécution de la requête..."), client_groq() as client:
+        with st.spinner("Génération et exécution de la requête..."), client_llm() as client:
             proposition, resultat = repondre(question.strip(), URL_BASE, schema_gold(), client, MODELE)
     except ErreurAssistant as exc:
         st.error(f"Pas de réponse : {exc}")
