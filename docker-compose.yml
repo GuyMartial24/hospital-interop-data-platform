@@ -5,7 +5,9 @@
 name: hospital-interop
 
 x-python: &python
-  build: .
+  build:
+    context: .
+    dockerfile: interop/Dockerfile
   image: hospital-interop/python:local
   restart: unless-stopped
 

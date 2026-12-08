@@ -1,4 +1,5 @@
-# Image commune aux services Python de la chaîne (récepteur MLLP, émetteur ADT, routeur FHIR)
+# Image commune aux services Python de la chaîne (récepteur MLLP, émetteur ADT, routeur FHIR,
+# extraction FHIR, provisionnement Metabase). Construite depuis la racine du dépôt.
 FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \

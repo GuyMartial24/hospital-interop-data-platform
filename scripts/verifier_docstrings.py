@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
-DOSSIERS = ["interop", "scripts", "tests", "airflow", "services", "tableaux", "assistant"]
+DOSSIERS = ["interop", "scripts", "tests", "airflow", "tableaux", "assistant"]
 EXCLUS = {".venv", "__pycache__", "dbt_packages", "target", "logs"}
 
 

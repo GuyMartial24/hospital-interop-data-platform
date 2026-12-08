@@ -66,6 +66,116 @@ flowchart LR
 | 6 | Tableaux de bord Metabase, provisionnés par le code | fait |
 | 7 | Assistant de questions en langage naturel sur gold (Streamlit, Groq ou Ollama) | fait |
 
+## Une admission à travers la chaîne
+
+Voici la même admission (celle du GIF) à chaque étape, données réelles du prototype. L'identité est synthétique (Synthea).
+
+| Étape | Où | Ce que devient le patient |
+|---|---|---|
+| 1. Message HL7 v2 reçu | `bronze.hl7_messages` (zone d'interopérabilité) | `Johnson^Jean`, né le `19551024`, IPP `10001676` |
+| 2. Ressources FHIR | serveur HAPI FHIR | IPP remplacé par `44928b65…` (HMAC), nom et adresse supprimés, naissance `1955-10` |
+| 3. OMOP CDM | `silver.person`, `silver.visit_occurrence` | `person_id` technique, concept OMOP 8507 (homme), visite 9201 (hospitalisation) |
+| 4. Étoile | `gold.fct_sejours` | « Homme, 60-74 ans, Chirurgie, présent », avec le lien vers le message d'origine |
+
+<details>
+<summary><b>1. Message HL7 v2.5 ADT^A01 et son acquittement</b></summary>
+
+```text
+MSH|^~\&|SIH_GAM|HOPITAL_DEMO|EAI_DEMO|HOPITAL_DEMO|20261208204822||ADT^A01^ADT_A01|513A708ED64845C0A69D|P|2.5|||AL|NE|FRA|UNICODE UTF-8|FR
+EVN||20261208204822||||20261208204822
+PID|1||10001676^^^HOPITAL_DEMO^PI||Johnson^Jean^^^^^L||19551024|M|||466 Skiles Trail Unit 67^^Tyngsborough^^00000^USA^H
+PV1|1|I|3010^^^HOPITAL_DEMO^^^^^Chirurgie viscérale et orthopédique|E||||||3010|||||||||L26120820482236^^^HOPITAL_DEMO^VN|||...|20261208204822|
+```
+
+| Segment | Champ | Valeur | Sens |
+|---|---|---|---|
+| MSH-9 | type | `ADT^A01` | admission |
+| MSH-10 | identifiant du message | `513A708E…` | clé d'idempotence, et lien depuis FHIR et l'entrepôt |
+| PID-3 | IPP | `10001676` | identifiant patient de l'établissement |
+| PID-5, PID-7, PID-11 | nom, naissance, adresse | `Johnson^Jean`, `19551024`, … | données identifiantes |
+| PV1-2, PV1-4 | classe, type d'admission | `I`, `E` | hospitalisation, entrée par les urgences |
+| PV1-3 | unité fonctionnelle | `3010` | chirurgie |
+| PV1-19 | numéro de séjour (NDA) | `L26120820482236` | identifiant du séjour |
+| PV1-44 | date d'entrée | `20261208204822` | 8 décembre 2026, 20:48:22 |
+
+Acquittement renvoyé après l'écriture en base :
+
+```text
+MSH|^~\&|EAI_DEMO|HOPITAL_DEMO|SIH_GAM|HOPITAL_DEMO|20261208204822||ACK^A01^ACK|587358E7C7A846D0B03C|P|2.5
+MSA|AA|513A708ED64845C0A69D|
+```
+
+</details>
+
+<details>
+<summary><b>2. Ressources FHIR R4 après conversion et pseudonymisation</b></summary>
+
+```json
+{
+  "resourceType": "Encounter",
+  "meta": {
+    "source": "urn:hl7v2:SIH_GAM:513A708ED64845C0A69D",
+    "security": [{ "system": "http://terminology.hl7.org/CodeSystem/v3-ObservationValue", "code": "PSEUDED" }]
+  },
+  "identifier": [{ "system": "https://hopital-demo.example/fhir/sid/nda-pseudo/v1", "value": "891b6231f32c7f627f3ba8631d5ad664" }],
+  "status": "in-progress",
+  "class": { "system": "http://terminology.hl7.org/CodeSystem/v3-ActCode", "code": "IMP", "display": "inpatient encounter" },
+  "type": [{ "coding": [{ "system": "http://terminology.hl7.org/CodeSystem/v2-0007", "code": "E", "display": "Emergency" }] }],
+  "subject": { "reference": "Patient/5080" },
+  "period": { "start": "2026-12-08T20:48:22+01:00" },
+  "location": [{ "location": { "reference": "Location/1054" }, "status": "active" }]
+}
+```
+
+```json
+{
+  "resourceType": "Patient",
+  "meta": { "security": [{ "system": "http://terminology.hl7.org/CodeSystem/v3-ObservationValue", "code": "PSEUDED" }] },
+  "identifier": [{ "use": "usual", "system": "https://hopital-demo.example/fhir/sid/ipp-pseudo/v1", "value": "44928b651b7232afc878c60db4fbbfd0" }],
+  "gender": "male",
+  "birthDate": "1955-10",
+  "address": [{ "use": "home", "postalCode": "000", "country": "USA" }]
+}
+```
+
+Plus de nom ni d'adresse. Les identifiants sont des HMAC, dont la version de clé (`v1`) figure dans le système. La date de naissance est réduite au mois et le code postal à trois caractères. `meta.source` renvoie au message conservé en bronze. Correspondance champ par champ : [docs/mapping_hl7v2_fhir.md](docs/mapping_hl7v2_fhir.md).
+
+</details>
+
+<details>
+<summary><b>3. Lignes OMOP CDM 5.4 (silver)</b></summary>
+
+`person`
+
+| person_id | gender_concept_id | year_of_birth | month_of_birth | person_source_value |
+|---|---|---|---|---|
+| 715205921819030619 | 8507 (Male) | 1955 | 10 | 44928b651b7232afc878c60db4fbbfd0 |
+
+`visit_occurrence`
+
+| visit_occurrence_id | visit_concept_id | visit_start_datetime | care_site_id | admitted_from_concept_id | visit_source_value |
+|---|---|---|---|---|---|
+| 1081778906512890622 | 9201 (Inpatient Visit) | 2026-12-08 20:48:22 | 3010 | 8870 (Emergency Room - Hospital) | 891b6231f32c7f627f3ba8631d5ad664 |
+
+</details>
+
+<details>
+<summary><b>4. Ligne du modèle en étoile (gold), lue par Metabase et l'assistant</b></summary>
+
+| Colonne | Valeur |
+|---|---|
+| `type_sejour` | Hospitalisation |
+| `date_heure_entree` | 2026-12-08 20:48:22 |
+| `en_cours` | vrai (pas encore de sortie) |
+| `mode_entree_code` | E (urgence) |
+| `age_admission`, `tranche_age` | 71, 60-74 ans |
+| service, pôle (via `dim_service`) | Chirurgie viscérale et orthopédique, Pôle Chirurgie |
+| `message_source` | `urn:hl7v2:SIH_GAM:513A708ED64845C0A69D` |
+
+Un chiffre du tableau de bord se rattache ainsi au message HL7 qui l'a produit. Le chemin inverse, du pseudonyme vers la personne, n'est possible qu'avec la clé et dans la zone d'interopérabilité.
+
+</details>
+
 ## Étape 1 : réception des messages HL7 v2
 
 Le logiciel de gestion administrative des patients (GAM) d'un hôpital émet un message à chaque mouvement : **ADT^A01** à l'admission, **ADT^A03** à la sortie. Ces messages HL7 v2.5 transitent en TCP, encadrés par le protocole **MLLP**. Chaque message reçoit un acquittement **ACK** :
@@ -295,25 +405,23 @@ python scripts/verifier_docstrings.py               # une docstring par fonction
 
 Les patients et séjours viennent de [Synthea](https://github.com/synthetichealth/synthea), un générateur de dossiers de santé **entièrement synthétiques**. Aucune donnée réelle n'est utilisée. Le script [scripts/preparer_donnees.py](scripts/preparer_donnees.py) ne garde que les passages aux urgences et les hospitalisations des 12 derniers mois. Il les affecte aux unités fonctionnelles d'un hôpital fictif ([data/referentiels/unites_fonctionnelles.csv](data/referentiels/unites_fonctionnelles.csv)). La population simulée compte 20 000 habitants, soit 4 661 séjours sur un an pour 3 018 patients. Les capacités en lits sont calibrées sur ce volume.
 
-## Contenu du dépôt
+## Organisation du dépôt
 
-| Chemin | Rôle |
-|---|---|
-| [interop/mllp.py](interop/mllp.py) | encadrement MLLP des messages sur TCP |
-| [interop/hl7v2.py](interop/hl7v2.py) | construction et validation des ADT, construction des ACK |
-| [interop/listener.py](interop/listener.py) | récepteur MLLP : validation, écriture en bronze, ACK |
-| [interop/emetteur.py](interop/emetteur.py) | simulateur du logiciel de GAM (historique, direct, erreurs) |
-| [interop/fhir.py](interop/fhir.py) | conversion d'un message ADT en Bundle FHIR R4 |
-| [interop/pseudonymisation.py](interop/pseudonymisation.py) | pseudonymes HMAC-SHA256, suppression des données identifiantes |
-| [interop/routeur.py](interop/routeur.py) | acheminement de bronze vers le serveur FHIR, reprise sur erreur |
-| [interop/extraction_fhir.py](interop/extraction_fhir.py) | extraction incrémentale FHIR vers bronze_fhir |
-| [interop/supervision.py](interop/supervision.py) | indicateurs de santé des flux HL7 et seuils d'alerte |
-| [airflow/](airflow/) | image Airflow et DAG (chaîne de l'entrepôt, supervision des flux) |
-| [tableaux/](tableaux/) | requêtes SQL du pilotage et création des tableaux de bord Metabase par API |
-| [assistant/](assistant/) | assistant texte vers SQL : glossaire métier, validation du SQL, page Streamlit |
-| [entrepot/](entrepot/) | projet dbt : staging, OMOP (silver), étoile (gold), snapshot, tests |
-| [infra/postgres/init/](infra/postgres/init/) | schéma bronze, bases FHIR, Airflow et Metabase, rôles entrepot, supervision et lecture |
-| [docs/mapping_hl7v2_fhir.md](docs/mapping_hl7v2_fhir.md) | correspondance HL7 v2 vers FHIR |
-| [docs/pseudonymisation.md](docs/pseudonymisation.md) | règles de pseudonymisation, gestion de la clé, limites RGPD |
-| [docs/entrepot.md](docs/entrepot.md) | couches du médaillon, OMOP, modèle en étoile, tests |
-| [tests/](tests/) | tests unitaires et tests du récepteur sur un vrai socket |
+```text
+.
+├── interop/            flux HL7 : récepteur MLLP, émetteur simulé, conversion FHIR,
+│                       pseudonymisation, routeur, extraction FHIR, supervision (+ Dockerfile)
+├── entrepot/           projet dbt : staging, OMOP CDM (silver), étoile (gold), snapshot SCD2, tests
+├── airflow/            image Airflow et DAG (chaîne de l'entrepôt, supervision des flux)
+├── tableaux/           requêtes SQL du pilotage et création du tableau de bord Metabase par API
+├── assistant/          assistant texte vers SQL : glossaire métier, validation du SQL, page Streamlit
+├── infra/postgres/     bases, schéma bronze, rôles (entrepot, supervision, lecture), maintenance
+├── data/               patients et séjours Synthea préparés, référentiel des unités fonctionnelles
+├── scripts/            préparation des données, création du .env, contrôle des docstrings
+├── tests/              tests Python (unitaires et récepteur sur un vrai socket)
+├── docs/               correspondance HL7 vers FHIR, pseudonymisation, entrepôt, images
+├── docker-compose.yml  toute la pile en une commande
+└── Makefile            raccourcis de démonstration
+```
+
+Pour aller plus loin : [correspondance HL7 v2 vers FHIR](docs/mapping_hl7v2_fhir.md), [pseudonymisation et RGPD](docs/pseudonymisation.md), [modèles de l'entrepôt](docs/entrepot.md).
