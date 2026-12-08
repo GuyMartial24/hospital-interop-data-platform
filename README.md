@@ -425,3 +425,7 @@ Les patients et séjours viennent de [Synthea](https://github.com/synthetichealt
 ```
 
 Pour aller plus loin : [correspondance HL7 v2 vers FHIR](docs/mapping_hl7v2_fhir.md), [pseudonymisation et RGPD](docs/pseudonymisation.md), [modèles de l'entrepôt](docs/entrepot.md).
+
+---
+
+**Auteur** : Martial GADJEU | Data & AI Engineer · [LinkedIn](https://www.linkedin.com/in/martial-gadjeu-4a95804b/) · [GitHub](https://github.com/GuyMartial24)
